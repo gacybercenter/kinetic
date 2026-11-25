@@ -21,21 +21,24 @@ include:
 {% set admin_pass = admin.get('pass') or '' %}
 {% set admin_secret = admin.get('secret_name', 'runai-admin') %}
 {# Control plane is a separate release from the cluster chart, installed
-   in the same runai namespace. Values are the chart's own values.yaml
-   shape, including tenantsManager.config.adminUsername/adminPassword. #}
+   in the same runai namespace. Chart values are res-k8s:gpu:runai:values:controlPlane
+   (camelCase, matching the chart). #}
 {% set cp_ns = runai.get('controlplane_namespace', runai_ns) %}
 {% set cp_chart = runai.get('controlplane_chart', 'runai/control-plane') %}
 {% set cp_release = runai.get('controlplane_release', 'runai-backend') %}
+{% set runai_values = runai.get('values') or {} %}
 {% set cp_version = runai.get('controlplane_version') %}
-{% set cp_values = (runai.get('values') or {}).get('controlplane') %}
+{# Chart values use controlPlane. Fall back to the old lowercase key. #}
+{% set cp_values_key = 'controlPlane' if runai_values.get('controlPlane') is not none else 'controlplane' %}
+{% set cp_values = runai_values.get(cp_values_key) %}
 {# Cluster chart connects this Kubernetes cluster to the control plane.
    Docs: helm upgrade -i runai-cluster runai/runai-cluster -n runai
-   Values include controlPlane.url, bootstrapToken, and cluster.uid.
+   Values include global.controlPlane.url, bootstrapToken, and cluster.uid.
    The bootstrap token expires about two hours after the UI generates it. #}
 {% set cluster_chart = runai.get('cluster_chart', 'runai/runai-cluster') %}
 {% set cluster_release = runai.get('cluster_release', 'runai-cluster') %}
 {% set cluster_version = runai.get('cluster_version') %}
-{% set cluster_values = (runai.get('values') or {}).get('cluster') %}
+{% set cluster_values = runai_values.get('cluster') %}
 
 ensure_runai_repo:
   k8s_helm.helm_repo_present:
@@ -104,14 +107,14 @@ ensure_runai_admin_secret:
 install_runai_backend:
   test.fail_without_changes:
     - name: {{ cp_release }}
-    - comment: "res-k8s:gpu:runai:values:controlplane is missing. That dict is passed to helm as the control-plane chart values."
+    - comment: "res-k8s:gpu:runai:values:controlPlane is missing. That dict is passed to helm as the control-plane chart values."
 {% else %}
 install_runai_backend:
   k8s_helm.helm_release_present:
     - release_name: {{ cp_release }}
     - chart_name: {{ cp_chart | yaml_dquote }}
     - namespace: {{ cp_ns }}
-    - pillar_key: res-k8s:gpu:runai:values:controlplane
+    - pillar_key: res-k8s:gpu:runai:values:{{ cp_values_key }}
 {%- if cp_version %}
     - version: {{ cp_version | yaml_dquote }}
 {%- endif %}
@@ -255,7 +258,7 @@ runai_keycloak_broker_client_default_scope_{{ scope_name }}:
   'pkceEnabled': 'false',
 } %}
 
-{% set cp_global = ((runai.get('values') or {}).get('controlplane') or {}).get('global') or {} %}
+{% set cp_global = (cp_values or {}).get('global') or {} %}
 {% set runai_domain = (cp_global.get('domain') or '') | trim %}
 {% set idp_addr = idp_conn.get('keycloak_addr') %}
 {% if not idp_addr and runai_domain %}
