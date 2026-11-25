@@ -260,10 +260,14 @@ runai_keycloak_broker_client_default_scope_{{ scope_name }}:
 
 {% set cp_global = (cp_values or {}).get('global') or {} %}
 {% set runai_domain = (cp_global.get('domain') or '') | trim %}
-{% set idp_addr = idp_conn.get('keycloak_addr') %}
-{% if not idp_addr and runai_domain %}
+{# A k8s:// address drops Authorization on the admin API. Prefer the
+   public domain even if connection.keycloak_addr is still the service proxy.
+   An explicit https URL is kept. #}
+{% set idp_addr = idp_conn.get('keycloak_addr') or '' %}
+{% if idp_addr.startswith('https://') %}
+{% elif runai_domain %}
 {% set idp_addr = 'https://' ~ runai_domain %}
-{% elif not idp_addr %}
+{% else %}
 {% set idp_addr = 'k8s://' ~ runai_ns ~ '/http:keycloak-http:80' %}
 {% endif %}
 {% set idp_user_secret = idp_conn.get('username_secret', 'runai-backend-keycloakx') %}
@@ -276,7 +280,7 @@ runai_keycloak_broker_client_default_scope_{{ scope_name }}:
 runai_keycloak_idp:
   test.fail_without_changes:
     - name: {{ idp_alias }}
-    - comment: "res-k8s:gpu:runai:oidc_client:runai_idp.connection.secret_name must be the embedded Keycloak admin secret, and oidc_client.runai.secret is the broker client secret sent as clientSecret."
+    - comment: "oidc_client.runai.secret is the broker client secret sent as clientSecret. The chart admin is KEYCLOAK_ADMIN and KEYCLOAK_ADMIN_PASSWORD, not connection.secret_name."
 {% else %}
 runai_keycloak_idp:
   keycloak.identity_provider_present:
