@@ -2123,6 +2123,129 @@ def identity_provider_present(
         }
 
 
+def identity_provider_mapper_present(
+    realm,
+    alias,
+    name,
+    identity_provider_mapper="oidc-user-attribute-idp-mapper",
+    config=None,
+    keycloak_addr=DEFAULT_KEYCLOAK_ADDR,
+    token=None,
+    realm_username=None,
+    realm_password=None,
+    admin_client_id="admin-cli",
+    admin_client_secret=None,
+    namespace="keycloak",
+    secret_name="keycloak-admin",
+    verify=False,
+    api_prefix="",
+    username_secret=None,
+    password_secret=None,
+    username_key="username",
+    password_key="password",
+):
+    """
+    Ensure a mapper exists on an identity provider.
+
+    GET/POST admin/realms/{realm}/identity-provider/instances/{alias}/mappers
+    PUT .../mappers/{id}. Matched by mapper name. Config values are strings.
+
+    oidc-user-attribute-idp-mapper copies a token claim onto a user attribute.
+    syncMode FORCE overwrites the attribute on every login.
+    """
+    try:
+        resolved_token = _resolve_token(
+            token, keycloak_addr, "master", realm_username, realm_password,
+            admin_client_id, admin_client_secret, namespace, secret_name, verify,
+            api_prefix=api_prefix,
+            username_secret=username_secret,
+            password_secret=password_secret,
+            username_key=username_key,
+            password_key=password_key,
+        )
+        if not resolved_token:
+            return {
+                "success": False,
+                "updated": False,
+                "message": "Failed to obtain Keycloak admin access token",
+            }
+        headers = _auth_headers(resolved_token)
+        desired_config = {}
+        for key, value in (config or {}).items():
+            if isinstance(value, bool):
+                desired_config[key] = "true" if value else "false"
+            elif value is None:
+                continue
+            else:
+                desired_config[key] = str(value)
+        desired = {
+            "name": name,
+            "identityProviderAlias": alias,
+            "identityProviderMapper": identity_provider_mapper,
+            "config": desired_config,
+        }
+
+        path = _api_path(
+            api_prefix,
+            f"admin/realms/{realm}/identity-provider/instances/{alias}/mappers",
+        )
+        status_code, body = _request(
+            "GET", keycloak_addr, path, headers=headers, verify=verify,
+        )
+        if status_code != 200 or not isinstance(body, list):
+            return _http_error(
+                f"Listing mappers for identity provider {alias}", status_code, body
+            )
+        existing = next((item for item in body if item.get("name") == name), None)
+
+        if existing is None:
+            status_code, body = _request(
+                "POST", keycloak_addr, path,
+                headers=headers, payload=desired, verify=verify,
+            )
+            if status_code in (201, 204):
+                return {
+                    "success": True,
+                    "updated": True,
+                    "message": f"Identity provider mapper {name} created on {alias}",
+                }
+            return _http_error(f"Creating identity provider mapper {name}", status_code, body)
+
+        current = existing.get("config") or {}
+        matches = (
+            existing.get("identityProviderMapper") == identity_provider_mapper
+            and existing.get("identityProviderAlias") in (None, alias)
+            and all(str(current.get(key)) == value for key, value in desired_config.items())
+        )
+        if matches:
+            return {
+                "success": True,
+                "updated": False,
+                "message": f"Identity provider mapper {name} on {alias} already matches",
+            }
+
+        mapper_id = existing.get("id")
+        payload = {**existing, **desired}
+        payload["config"] = {**current, **desired_config}
+        status_code, body = _request(
+            "PUT", keycloak_addr, f"{path}/{mapper_id}",
+            headers=headers, payload=payload, verify=verify,
+        )
+        if status_code == 204:
+            return {
+                "success": True,
+                "updated": True,
+                "message": f"Identity provider mapper {name} updated on {alias}",
+            }
+        return _http_error(f"Updating identity provider mapper {name}", status_code, body)
+    except Exception as e:
+        return {
+            "success": False,
+            "updated": False,
+            "message": f"Failed to ensure identity provider mapper {name}: {str(e)[:150]}",
+        }
+
+
 def client_absent(
     realm,
     client_id,

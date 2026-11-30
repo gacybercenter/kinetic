@@ -1006,6 +1006,87 @@ def identity_provider_present(
     return ret
 
 
+def identity_provider_mapper_present(
+    name,
+    realm,
+    alias,
+    identity_provider_mapper="oidc-user-attribute-idp-mapper",
+    config=None,
+    keycloak_addr="k8s://keycloak/keycloak-service:8443",
+    token=None,
+    realm_username=None,
+    realm_password=None,
+    admin_client_id="admin-cli",
+    admin_client_secret=None,
+    namespace="keycloak",
+    secret_name="keycloak-admin",
+    verify=False,
+    api_prefix="",
+    username_secret=None,
+    password_secret=None,
+    username_key="username",
+    password_key="password",
+):
+    """
+    Ensure a mapper exists on an identity provider.
+
+    name
+        Mapper name. Also the state id.
+
+    alias
+        Identity provider the mapper is attached to.
+
+    identity_provider_mapper
+        Defaults to oidc-user-attribute-idp-mapper. claim maps to
+        user.attribute. syncMode FORCE overwrites that attribute on login.
+
+    Example:
+    .. code-block:: yaml
+
+        rsc_groups:
+          keycloak.identity_provider_mapper_present:
+            - name: groups
+            - realm: runai
+            - alias: rsc-oidc
+            - api_prefix: auth
+            - config:
+                claim: groups
+                user.attribute: GROUPS
+                syncMode: FORCE
+    """
+    ret = _state_ret(name)
+    try:
+        result = __salt__["kinetic_keycloak.identity_provider_mapper_present"](
+            realm=realm,
+            alias=alias,
+            name=name,
+            identity_provider_mapper=identity_provider_mapper,
+            config=config,
+            keycloak_addr=keycloak_addr,
+            token=token,
+            realm_username=realm_username,
+            realm_password=realm_password,
+            admin_client_id=admin_client_id,
+            admin_client_secret=admin_client_secret,
+            namespace=namespace,
+            secret_name=secret_name,
+            verify=verify,
+            api_prefix=api_prefix,
+            username_secret=username_secret,
+            password_secret=password_secret,
+            username_key=username_key,
+            password_key=password_key,
+        )
+        ret["result"] = result.get("success", False)
+        ret["comment"] = result.get("message", "Unknown error")
+        ret["changes"] = {"updated": True} if result.get("updated", False) else {}
+    except Exception as e:
+        ret["result"] = False
+        ret["comment"] = f"Failed to ensure identity provider mapper {name}: {str(e)[:100]}..."
+        ret["changes"] = {}
+    return ret
+
+
 def client_absent(
     name,
     realm,

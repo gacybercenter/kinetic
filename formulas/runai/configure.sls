@@ -405,4 +405,28 @@ runai_keycloak_idp:
     - api_prefix: {{ idp_conn.get('api_prefix', 'auth') }}
     - require:
       - keycloak: runai_keycloak_broker_client
+
+{# Copies the groups claim from the rsc token onto the GROUPS user
+   attribute. Run:ai access rules match that attribute. FORCE replaces it
+   on every login, so a removed group does not stick. #}
+runai_keycloak_idp_groups_mapper:
+  keycloak.identity_provider_mapper_present:
+    - name: groups
+    - realm: {{ idp_conn.get('realm', 'runai') }}
+    - alias: {{ idp_alias }}
+    - identity_provider_mapper: oidc-user-attribute-idp-mapper
+    - config:
+        claim: groups
+        user.attribute: GROUPS
+        syncMode: FORCE
+    - keycloak_addr: {{ idp_addr | yaml_dquote }}
+    - namespace: {{ idp_conn.get('namespace', runai_ns) }}
+    - username_secret: {{ idp_user_secret }}
+    - password_secret: {{ idp_pass_secret }}
+    - username_key: {{ idp_user_key }}
+    - password_key: {{ idp_pass_key }}
+    - verify: {{ idp_conn.get('verify', False) }}
+    - api_prefix: {{ idp_conn.get('api_prefix', 'auth') }}
+    - require:
+      - keycloak: runai_keycloak_idp
 {% endif %}
