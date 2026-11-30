@@ -61,22 +61,33 @@ def _request(method, url, token=None, payload=None, form_data=None, verify=False
     return resp.status_code, body
 
 
-def get_token(runai_url, client_id, client_secret, verify=False):
+def get_token(runai_url, client_id, client_secret, verify=False, grant_type=None):
     """
     Obtain a Run:ai API bearer token.
 
-    POST {runai_url}/api/v2/token with the client-credentials grant.
-    client_id and client_secret come from a user or service-account access key.
+    POST {runai_url}/api/v2/token. An access-key id uses client_credentials.
+    A local user such as gcr@run.ai uses the password grant; sending that
+    address as client_id returns HTTP 400 Invalid input.
     """
+    if not grant_type:
+        grant_type = "password" if "@" in (client_id or "") else "client_credentials"
+    if grant_type == "password":
+        form_data = {
+            "grant_type": "password",
+            "username": client_id,
+            "password": client_secret,
+        }
+    else:
+        form_data = {
+            "grant_type": "client_credentials",
+            "client_id": client_id,
+            "client_secret": client_secret,
+        }
     url = "{}/api/v2/token".format(runai_url.rstrip("/"))
     status, body = _request(
         "POST",
         url,
-        form_data={
-            "grant_type": "client_credentials",
-            "client_id": client_id,
-            "client_secret": client_secret,
-        },
+        form_data=form_data,
         verify=verify,
     )
     if status == 200 and isinstance(body, dict) and body.get("access_token"):
