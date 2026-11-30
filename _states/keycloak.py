@@ -820,6 +820,88 @@ def client_default_scope_present(
     return ret
 
 
+def protocol_mapper_present(
+    name,
+    realm,
+    client_id,
+    protocol="openid-connect",
+    protocol_mapper="oidc-group-membership-mapper",
+    config=None,
+    consent_required=False,
+    keycloak_addr="k8s://keycloak/keycloak-service:8443",
+    token=None,
+    realm_username=None,
+    realm_password=None,
+    admin_client_id="admin-cli",
+    admin_client_secret=None,
+    namespace="keycloak",
+    secret_name="keycloak-admin",
+    verify=False,
+):
+    """
+    Ensure a protocol mapper exists on a client.
+
+    name
+        Mapper name. Also the state id.
+
+    client_id
+        Keycloak clientId the mapper is attached to.
+
+    protocol_mapper
+        Defaults to oidc-group-membership-mapper. With the default config the
+        token claim is ``groups`` and the value is the group name, not the
+        full path.
+
+    config
+        Mapper config. Booleans are stored as "true"/"false".
+
+    Example:
+    .. code-block:: yaml
+
+        runai_broker_groups:
+          keycloak.protocol_mapper_present:
+            - name: groups
+            - realm: rsc
+            - client_id: runai-broker
+    """
+    ret = _state_ret(name)
+    if config is None and protocol_mapper == "oidc-group-membership-mapper":
+        config = {
+            "claim.name": "groups",
+            "full.path": "false",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "userinfo.token.claim": "true",
+        }
+    try:
+        result = __salt__["kinetic_keycloak.protocol_mapper_present"](
+            realm=realm,
+            client_id=client_id,
+            name=name,
+            protocol=protocol,
+            protocol_mapper=protocol_mapper,
+            config=config,
+            consent_required=consent_required,
+            keycloak_addr=keycloak_addr,
+            token=token,
+            realm_username=realm_username,
+            realm_password=realm_password,
+            admin_client_id=admin_client_id,
+            admin_client_secret=admin_client_secret,
+            namespace=namespace,
+            secret_name=secret_name,
+            verify=verify,
+        )
+        ret["result"] = result.get("success", False)
+        ret["comment"] = result.get("message", "Unknown error")
+        ret["changes"] = {"updated": True} if result.get("updated", False) else {}
+    except Exception as e:
+        ret["result"] = False
+        ret["comment"] = f"Failed to ensure protocol mapper {name}: {str(e)[:100]}..."
+        ret["changes"] = {}
+    return ret
+
+
 def identity_provider_present(
     name,
     realm,

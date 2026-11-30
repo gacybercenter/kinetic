@@ -1807,6 +1807,136 @@ def client_default_scope_present(
         }
 
 
+def protocol_mapper_present(
+    realm,
+    client_id,
+    name,
+    protocol="openid-connect",
+    protocol_mapper="oidc-group-membership-mapper",
+    config=None,
+    consent_required=False,
+    keycloak_addr=DEFAULT_KEYCLOAK_ADDR,
+    token=None,
+    realm_username=None,
+    realm_password=None,
+    admin_client_id="admin-cli",
+    admin_client_secret=None,
+    namespace="keycloak",
+    secret_name="keycloak-admin",
+    verify=False,
+):
+    """
+    Ensure a protocol mapper exists on a client.
+
+    GET/POST/PUT admin/realms/{realm}/clients/{id}/protocol-mappers/models.
+    Matched by mapper name. Config values are compared as strings, which is
+    how Keycloak stores them.
+
+    The default mapper is oidc-group-membership-mapper. full.path is false so
+    the claim is the group name (admins), not /admins. The claim is on the
+    ID token, access token, and userinfo.
+    """
+    try:
+        resolved_token = _resolve_token(
+            token, keycloak_addr, "master", realm_username, realm_password,
+            admin_client_id, admin_client_secret, namespace, secret_name, verify,
+        )
+        if not resolved_token:
+            return {
+                "success": False,
+                "updated": False,
+                "message": "Failed to obtain Keycloak admin access token",
+            }
+        headers = _auth_headers(resolved_token)
+
+        status_code, body = _request(
+            "GET", keycloak_addr, f"admin/realms/{realm}/clients?clientId={client_id}",
+            headers=headers, verify=verify,
+        )
+        if status_code != 200 or not isinstance(body, list) or not body:
+            return _http_error(f"Looking up client {client_id}", status_code, body)
+        internal_id = body[0].get("id")
+        if not internal_id:
+            return {
+                "success": False,
+                "updated": False,
+                "message": f"Client {client_id} in realm {realm} has no id",
+            }
+
+        desired_config = {}
+        for key, value in (config or {}).items():
+            if isinstance(value, bool):
+                desired_config[key] = "true" if value else "false"
+            elif value is None:
+                continue
+            else:
+                desired_config[key] = str(value)
+        desired = {
+            "name": name,
+            "protocol": protocol,
+            "protocolMapper": protocol_mapper,
+            "consentRequired": consent_required,
+            "config": desired_config,
+        }
+
+        path = f"admin/realms/{realm}/clients/{internal_id}/protocol-mappers/models"
+        status_code, body = _request(
+            "GET", keycloak_addr, path, headers=headers, verify=verify,
+        )
+        if status_code != 200 or not isinstance(body, list):
+            return _http_error(
+                f"Listing protocol mappers for client {client_id}", status_code, body
+            )
+        existing = next((item for item in body if item.get("name") == name), None)
+
+        if existing is None:
+            status_code, body = _request(
+                "POST", keycloak_addr, path,
+                headers=headers, payload=desired, verify=verify,
+            )
+            if status_code in (201, 204):
+                return {
+                    "success": True,
+                    "updated": True,
+                    "message": f"Protocol mapper {name} created on client {client_id}",
+                }
+            return _http_error(f"Creating protocol mapper {name}", status_code, body)
+
+        current = existing.get("config") or {}
+        matches = (
+            existing.get("protocol") == protocol
+            and existing.get("protocolMapper") == protocol_mapper
+            and bool(existing.get("consentRequired")) == bool(consent_required)
+            and all(str(current.get(key)) == value for key, value in desired_config.items())
+        )
+        if matches:
+            return {
+                "success": True,
+                "updated": False,
+                "message": f"Protocol mapper {name} on client {client_id} already matches",
+            }
+
+        payload = {**existing, **desired}
+        payload["config"] = {**current, **desired_config}
+        status_code, body = _request(
+            "PUT", keycloak_addr, f"{path}/{existing.get('id')}",
+            headers=headers, payload=payload, verify=verify,
+        )
+        if status_code == 204:
+            return {
+                "success": True,
+                "updated": True,
+                "message": f"Protocol mapper {name} updated on client {client_id}",
+            }
+        return _http_error(f"Updating protocol mapper {name}", status_code, body)
+    except Exception as e:
+        return {
+            "success": False,
+            "updated": False,
+            "message": f"Failed to ensure protocol mapper {name}: {str(e)[:150]}",
+        }
+
+
 def _redact_secret(body, secret):
     """Keep a client secret out of a returned error."""
     if not secret or body is None:

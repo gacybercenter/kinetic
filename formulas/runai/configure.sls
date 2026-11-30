@@ -303,6 +303,28 @@ runai_keycloak_broker_client_default_scope_{{ scope_name }}:
     - require:
       - keycloak: runai_keycloak_broker_client
 {% endfor %}
+
+{# Group membership has to be in the token the broker issues. full.path is
+   off so the claim value is admins, which is what the Run:ai access rule
+   matches. userinfo is included because the embedded IdP reads that. #}
+runai_keycloak_broker_groups_mapper:
+  keycloak.protocol_mapper_present:
+    - name: groups
+    - realm: {{ kc_realm }}
+    - client_id: {{ broker_id }}
+    - protocol_mapper: oidc-group-membership-mapper
+    - config:
+        claim.name: groups
+        full.path: "false"
+        id.token.claim: "true"
+        access.token.claim: "true"
+        userinfo.token.claim: "true"
+    - keycloak_addr: {{ kc_conn.get('keycloak_addr', 'k8s://keycloak/keycloak-service:8443') }}
+    - namespace: {{ kc_conn.get('namespace', 'keycloak') }}
+    - secret_name: {{ kc_conn.get('secret_name', 'keycloak-admin') }}
+    - verify: {{ kc_conn.get('verify', False) }}
+    - require:
+      - keycloak: runai_keycloak_broker_client
 {% endif %}
 
 {# IdP on the Keycloak embedded in Run:ai, brokering to realm rsc.
