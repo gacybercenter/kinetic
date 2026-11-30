@@ -151,7 +151,7 @@ register_runai_cluster:
 register_runai_cluster:
   runai.cluster_connect_present:
     - name: {{ cluster_name }}
-    - runai_url: {{ cluster_url | yaml_dquote }}
+    - runai_url: {{ runai_url | yaml_dquote }}
     - client_id: {{ runai_api['client_id'] | yaml_dquote }}
     - client_secret_pillar: {{ api_secret_pillar }}
     - domain: {{ (runai_domain | trim) | yaml_dquote }}
