@@ -61,6 +61,35 @@ ensure_runai_namespace:
   k8s.namespace_present:
     - namespace: {{ runai_ns }}
 
+{# The cluster pre-install hook calls the public control-plane URL. That
+   cert is signed by the cyberrange CA, which is not in the image trust
+   store. Run:ai reads the chain from secret runai-ca-cert key
+   runai-ca.pem, but only when global.customCA.enabled=true. The bundle is
+   the trust-manager ConfigMap already copied into this namespace. #}
+{% set ca_cm = ((pillar.get('res-k8s') or {}).get('rsc-cert-ca') or {}).get('name', 'rsc-cert-ca') %}
+{% set runai_ca = salt['kinetic_k8s.get_configmap_value'](runai_ns, ca_cm, 'ca.crt', '') %}
+{% if not (runai_ca | trim) %}
+ensure_runai_ca_secret:
+  test.fail_without_changes:
+    - name: runai-ca-cert
+    - comment: "ConfigMap {{ ca_cm }} in {{ runai_ns }} has no ca.crt. The cluster hook needs that chain in secret runai-ca-cert key runai-ca.pem."
+    - require:
+      - k8s: ensure_runai_namespace
+{% else %}
+ensure_runai_ca_secret:
+  k8s.secret_present:
+    - secret_name: runai-ca-cert
+    - namespace: {{ runai_ns }}
+    - secret_type: Opaque
+    - labels:
+        run.ai/cluster-wide: "true"
+        run.ai/name: runai-ca-cert
+    - data:
+        runai-ca.pem: {{ runai_ca | yaml_dquote }}
+    - require:
+      - k8s: ensure_runai_namespace
+{% endif %}
+
 {% if not ngc_key %}
 ensure_runai_pull_secret:
   test.fail_without_changes:
@@ -190,6 +219,8 @@ install_runai_cluster:
 {%- if cluster_version %}
     - version: {{ cluster_version | yaml_dquote }}
 {%- endif %}
+    - set_values:
+      - global.customCA.enabled=true
     - wait: false
     - wait_timeout: 900
     - wait_interval: 15
@@ -197,6 +228,7 @@ install_runai_cluster:
       - k8s_helm: ensure_runai_repo
       - k8s: ensure_runai_namespace
       - k8s: ensure_runai_pull_secret
+      - k8s: ensure_runai_ca_secret
       - runai: register_runai_cluster
 {% endif %}
 
