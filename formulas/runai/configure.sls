@@ -35,15 +35,20 @@ include:
    Docs: helm upgrade -i runai-cluster runai/runai-cluster -n runai
    Values include global.controlPlane.url, bootstrapToken, and cluster.uid.
    The bootstrap token expires about two hours after the UI generates it. #}
-{% set cluster_chart = runai.get('cluster_chart', 'runai/runai-cluster') %}
-{% set cluster_release = runai.get('cluster_release', 'runai-cluster') %}
-{% set cluster_version = runai.get('cluster_version') %}
+{# Install settings live under res-k8s:gpu:runai:cluster, not values.cluster.
+   values.cluster is passed to Helm as chart values, so the API secret
+   must not be nested there. #}
+{% set cluster_spec = runai.get('cluster') or {} %}
+{% set cluster_chart = cluster_spec.get('chart', runai.get('cluster_chart', 'runai/runai-cluster')) %}
+{% set cluster_release = cluster_spec.get('release', runai.get('cluster_release', 'runai-cluster')) %}
+{% set cluster_version = cluster_spec.get('version', runai.get('cluster_version')) %}
 {% set cluster_values = runai_values.get('cluster') %}
 {% set runai_domain = ((cp_values or {}).get('global') or {}).get('domain') or '' %}
 {% set runai_url = 'https://' ~ (runai_domain | trim) if runai_domain else '' %}
 {% set cluster_url = ((cluster_values or {}).get('global') or {}).get('controlPlane', {}).get('url') or runai_url %}
-{% set runai_api = runai.get('api') or {} %}
-{% set cluster_name = runai.get('cluster_name', 'rsc') %}
+{% set runai_api = cluster_spec.get('api') or runai.get('api') or {} %}
+{% set api_secret_pillar = 'res-k8s:gpu:runai:cluster:api:client_secret' if cluster_spec.get('api') else 'res-k8s:gpu:runai:api:client_secret' %}
+{% set cluster_name = cluster_spec.get('name', runai.get('cluster_name', 'rsc')) %}
 {% set connect_version = cluster_version or cp_version %}
 {% set connect_values = '/var/cache/kinetic/runai-cluster-connect.yaml' %}
 
@@ -141,7 +146,7 @@ install_runai_backend:
 register_runai_cluster:
   test.fail_without_changes:
     - name: {{ cluster_name }}
-    - comment: "res-k8s:gpu:runai:api needs client_id and client_secret, values.controlPlane.global.domain, and cluster_version or controlplane_version."
+    - comment: "res-k8s:gpu:runai:cluster:api needs client_id and client_secret, values.controlPlane.global.domain, and cluster.version or controlplane_version."
     - require:
       - k8s_helm: install_runai_backend
 {% else %}
@@ -150,7 +155,7 @@ register_runai_cluster:
     - name: {{ cluster_name }}
     - runai_url: {{ runai_url | yaml_dquote }}
     - client_id: {{ runai_api['client_id'] | yaml_dquote }}
-    - client_secret_pillar: res-k8s:gpu:runai:api:client_secret
+    - client_secret_pillar: {{ api_secret_pillar }}
     - domain: {{ (runai_domain | trim) | yaml_dquote }}
     - version: {{ connect_version | yaml_dquote }}
 {%- if cluster_url %}
