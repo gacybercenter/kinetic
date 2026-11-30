@@ -39,6 +39,13 @@ include:
 {% set cluster_release = runai.get('cluster_release', 'runai-cluster') %}
 {% set cluster_version = runai.get('cluster_version') %}
 {% set cluster_values = runai_values.get('cluster') %}
+{% set runai_domain = ((cp_values or {}).get('global') or {}).get('domain') or '' %}
+{% set runai_url = 'https://' ~ (runai_domain | trim) if runai_domain else '' %}
+{% set cluster_url = ((cluster_values or {}).get('global') or {}).get('controlPlane', {}).get('url') or runai_url %}
+{% set runai_api = runai.get('api') or {} %}
+{% set cluster_name = runai.get('cluster_name', 'rsc') %}
+{% set connect_version = cluster_version or cp_version %}
+{% set connect_values = '/var/cache/kinetic/runai-cluster-connect.yaml' %}
 
 ensure_runai_repo:
   k8s_helm.helm_repo_present:
@@ -127,6 +134,36 @@ install_runai_backend:
       - k8s: ensure_runai_pull_secret
 {% endif %}
 
+{# Backend helm --wait is off. This polls the Management API, registers
+   the cluster, and writes cluster.uid plus a fresh bootstrapToken. That
+   token expires in about two hours and is not put in the state comment. #}
+{% if not runai_api.get('client_id') or not runai_api.get('client_secret') or not runai_url or not connect_version %}
+register_runai_cluster:
+  test.fail_without_changes:
+    - name: {{ cluster_name }}
+    - comment: "res-k8s:gpu:runai:api needs client_id and client_secret, values.controlPlane.global.domain, and cluster_version or controlplane_version."
+    - require:
+      - k8s_helm: install_runai_backend
+{% else %}
+register_runai_cluster:
+  runai.cluster_connect_present:
+    - name: {{ cluster_name }}
+    - runai_url: {{ runai_url | yaml_dquote }}
+    - client_id: {{ runai_api['client_id'] | yaml_dquote }}
+    - client_secret_pillar: res-k8s:gpu:runai:api:client_secret
+    - domain: {{ (runai_domain | trim) | yaml_dquote }}
+    - version: {{ connect_version | yaml_dquote }}
+{%- if cluster_url %}
+    - cluster_url: {{ cluster_url | yaml_dquote }}
+{%- endif %}
+    - values_path: {{ connect_values }}
+    - wait_timeout: 900
+    - wait_interval: 15
+    - verify: false
+    - require:
+      - k8s_helm: install_runai_backend
+{% endif %}
+
 {% if not cluster_values %}
 install_runai_cluster:
   test.fail_without_changes:
@@ -139,6 +176,8 @@ install_runai_cluster:
     - chart_name: {{ cluster_chart | yaml_dquote }}
     - namespace: {{ runai_ns }}
     - pillar_key: res-k8s:gpu:runai:values:cluster
+    - values_files:
+      - {{ connect_values }}
 {%- if cluster_version %}
     - version: {{ cluster_version | yaml_dquote }}
 {%- endif %}
@@ -149,7 +188,7 @@ install_runai_cluster:
       - k8s_helm: ensure_runai_repo
       - k8s: ensure_runai_namespace
       - k8s: ensure_runai_pull_secret
-      - k8s_helm: install_runai_backend
+      - runai: register_runai_cluster
 {% endif %}
 
 {# Run:ai's embedded Keycloak brokers into realm rsc as this client.
