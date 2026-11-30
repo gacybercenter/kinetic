@@ -43,7 +43,7 @@ include:
 {% set cluster_version = cluster_values.get('version', runai.get('cluster_version')) %}
 {% set runai_domain = ((cp_values or {}).get('global') or {}).get('domain') or '' %}
 {% set runai_url = 'https://' ~ (runai_domain | trim) if runai_domain else '' %}
-{% set cluster_url = (cluster_values.get('global') or {}).get('controlPlane', {}).get('url') or runai_url %}
+{% set cluster_url = (cluster_values.get('global') or {}).get('controlPlane', {}).get('url') %}
 {% set runai_api = cluster_values.get('api') or runai.get('api') or {} %}
 {% set api_secret_pillar = 'res-k8s:gpu:runai:values:cluster:api:client_secret' if cluster_values.get('api') else 'res-k8s:gpu:runai:api:client_secret' %}
 {% set cluster_name = cluster_values.get('name', runai.get('cluster_name', 'rsc')) %}
