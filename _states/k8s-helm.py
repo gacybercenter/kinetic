@@ -125,6 +125,7 @@ def helm_release_present(
     keep_values_file=False,
     set_values=None,
     values_files=None,
+    omit_keys=None,
 ):
     """
     Ensure that a Helm release is installed or upgraded in Kubernetes with the specified values.
@@ -169,6 +170,10 @@ def helm_release_present(
     values_files
         Optional. List of paths to additional values files using --values option. Defaults to None.
 
+    omit_keys
+        Optional. Top-level keys to drop after reading pillar_key, before the
+        dict is written as Helm values. Defaults to None.
+
     Example:
     .. code-block:: yaml
 
@@ -204,6 +209,7 @@ def helm_release_present(
             keep_values_file=keep_values_file,
             set_values=set_values,
             values_files=values_files,
+            omit_keys=omit_keys,
         )
 
         ret["result"] = result["success"]

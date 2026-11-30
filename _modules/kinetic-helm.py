@@ -269,6 +269,7 @@ def helm_release_present(
     keep_values_file=False,
     set_values=None,
     values_files=None,
+    omit_keys=None,
 ):
     """
     Ensure that a Helm release is installed or upgraded with the specified values.
@@ -307,6 +308,14 @@ def helm_release_present(
         if pillar_key and not values_dict:
             values_dict = __salt__["pillar.get"](pillar_key, {})
             message += f"; Values fetched from pillar key {pillar_key}"
+        if omit_keys and isinstance(values_dict, dict):
+            # Copy so a pillar-backed dict is not mutated. Used when install
+            # metadata (api secret, chart version) shares the values key.
+            values_dict = {
+                key: value
+                for key, value in values_dict.items()
+                if key not in omit_keys
+            }
         elif not values_dict:
             values_dict = {}
             message += f"; No values provided, using default chart values"
