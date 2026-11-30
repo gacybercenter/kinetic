@@ -128,7 +128,7 @@ install_runai_backend:
 {%- if cp_version %}
     - version: {{ cp_version | yaml_dquote }}
 {%- endif %}
-    - wait: false
+    - wait: true
     - wait_timeout: 900
     - wait_interval: 15
     - require:
