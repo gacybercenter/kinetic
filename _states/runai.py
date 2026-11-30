@@ -134,3 +134,83 @@ def cluster_connect_present(
         )
         ret["changes"] = {}
     return ret
+
+
+def access_rule_present(
+    name,
+    runai_url,
+    client_id,
+    cluster_name,
+    group="admins",
+    client_secret=None,
+    client_secret_pillar=None,
+    role_name="System administrator",
+    role_id=None,
+    scope_type="cluster",
+    scope_id=None,
+    subject_type="group",
+    verify=False,
+):
+    """
+    Ensure an access rule grants a role to an SSO group.
+
+    name
+        State id.
+
+    group
+        SSO group name as it appears in the IdP claim. Defaults to admins.
+
+    role_name
+        Role to grant. Defaults to System administrator. The id is looked up.
+        admin, system-admin, and System administrator are treated as the same
+        role when that is the requested name.
+
+    cluster_name
+        Cluster the rule is scoped to, unless scope_id is set. The cluster
+        must already be registered.
+
+    Example:
+    .. code-block:: yaml
+
+        runai_admins_system_admin:
+          runai.access_rule_present:
+            - name: admins-system-admin
+            - runai_url: https://runai.int.rsc.gacyberrange.org
+            - client_id: gcr@run.ai
+            - client_secret_pillar: res-k8s:gpu:runai:values:cluster:api:client_secret
+            - cluster_name: rsc
+            - group: admins
+    """
+    ret = {"name": name, "result": False, "comment": "", "changes": {}}
+    try:
+        result = __salt__["kinetic_runai.access_rule_present"](
+            group=group,
+            runai_url=runai_url,
+            client_id=client_id,
+            cluster_name=cluster_name,
+            client_secret=client_secret,
+            client_secret_pillar=client_secret_pillar,
+            role_name=role_name,
+            role_id=role_id,
+            scope_type=scope_type,
+            scope_id=scope_id,
+            subject_type=subject_type,
+            verify=verify,
+        )
+        ret["result"] = result.get("success", False)
+        ret["comment"] = result.get("message", "Unknown error")
+        if result.get("updated"):
+            ret["changes"] = {
+                "access_rule": {
+                    "group": group,
+                    "role": role_name,
+                    "cluster": cluster_name,
+                }
+            }
+    except Exception as exc:
+        ret["result"] = False
+        ret["comment"] = "Failed to ensure Run:ai access rule {}: {}".format(
+            name, str(exc)[:100]
+        )
+        ret["changes"] = {}
+    return ret

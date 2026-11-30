@@ -3,7 +3,7 @@
 SaltStack execution module for the NVIDIA Run:ai Management API.
 
 Registers a cluster with the control plane and returns the cluster UUID
-the cluster Helm chart needs as cluster.uid.
+the cluster Helm chart needs as cluster.uid. Also creates access rules.
 """
 
 import json
@@ -240,6 +240,315 @@ def cluster_register(
             "uuid": "",
             "message": "Failed to register Run:ai cluster {}: {}".format(
                 name, _redact(str(exc), client_secret)[:150]
+            ),
+        }
+
+
+def _items(body):
+    """Unwrap a list, or the list inside a paginated object."""
+    if isinstance(body, list):
+        return body
+    if not isinstance(body, dict):
+        return []
+    for key in ("accessRules", "rules", "roles", "groups", "items", "data"):
+        if isinstance(body.get(key), list):
+            return body[key]
+    return []
+
+
+def _list_all(runai_url, path, token, verify=False):
+    """GET a collection. Follow offset pages when the server reports a total."""
+    base = "{}/{}".format(runai_url.rstrip("/"), path.lstrip("/"))
+    status, body = _request("GET", base, token=token, verify=verify)
+    if status != 200:
+        return None, status, body
+    items = _items(body)
+    total = body.get("total") if isinstance(body, dict) else None
+    if not isinstance(total, int) or total <= len(items):
+        return items, status, body
+    offset = len(items)
+    while offset < total and offset < 5000:
+        status, page = _request(
+            "GET",
+            "{}?limit=100&offset={}".format(base, offset),
+            token=token,
+            verify=verify,
+        )
+        if status != 200:
+            return None, status, page
+        chunk = _items(page)
+        if not chunk:
+            break
+        items.extend(chunk)
+        offset += len(chunk)
+    return items, 200, body
+
+
+def _role_labels(role):
+    labels = []
+    for key in ("name", "displayName", "roleName", "title"):
+        value = role.get(key)
+        if isinstance(value, str) and value.strip():
+            labels.append(value.strip())
+    return labels
+
+
+def _find_role(roles, role_name):
+    """Match a role by its API name. The default admin name also matches aliases."""
+    wanted = (role_name or "").strip().lower()
+    aliases = (
+        "system administrator",
+        "system-administrator",
+        "system admin",
+        "system-admin",
+        "administrator",
+        "admin",
+    )
+    for role in roles:
+        if not isinstance(role, dict) or role.get("id") is None:
+            continue
+        labels = [label.lower() for label in _role_labels(role)]
+        if wanted and wanted in labels:
+            return role
+    if wanted in aliases:
+        for alias in aliases:
+            for role in roles:
+                if not isinstance(role, dict) or role.get("id") is None:
+                    continue
+                if alias in [label.lower() for label in _role_labels(role)]:
+                    return role
+    return None
+
+
+def _rule_matches(rule, subject_type, subject_id, role_id, scope_type, scope_id):
+    if not isinstance(rule, dict):
+        return False
+    subject = rule.get("subject") if isinstance(rule.get("subject"), dict) else {}
+    scope = rule.get("scope") if isinstance(rule.get("scope"), dict) else {}
+    role = rule.get("role") if isinstance(rule.get("role"), dict) else {}
+    found_type = str(rule.get("subjectType") or subject.get("type") or "").lower()
+    found_id = str(rule.get("subjectId") or subject.get("id") or subject.get("name") or "")
+    found_role = rule.get("roleId")
+    if found_role is None:
+        found_role = role.get("id")
+    found_scope = str(rule.get("scopeType") or scope.get("type") or "").lower()
+    found_scope_id = str(
+        rule.get("scopeId") or scope.get("id") or rule.get("clusterId") or ""
+    )
+    return (
+        found_type == subject_type
+        and found_id == str(subject_id)
+        and str(found_role) == str(role_id)
+        and (not found_scope or found_scope == scope_type)
+        and found_scope_id == str(scope_id)
+    )
+
+
+def access_rule_present(
+    group,
+    runai_url,
+    client_id,
+    cluster_name,
+    client_secret=None,
+    client_secret_pillar=None,
+    role_name="System administrator",
+    role_id=None,
+    scope_type="cluster",
+    scope_id=None,
+    subject_type="group",
+    verify=False,
+):
+    """
+    Ensure an access rule grants a role to an SSO group.
+
+    Defaults to System administrator for the group ``admins``, scoped to the
+    named cluster. POST /api/v1/authorization/access-rules. The role id is
+    looked up; it is not hardcoded. An existing rule with the same subject,
+    role, and scope is left alone.
+
+    subject_id is the SSO group name as it appears in the IdP claim. Run:ai
+    does not require the group to exist as a local object first.
+    """
+    try:
+        if client_secret_pillar:
+            resolved = __salt__["pillar.get"](client_secret_pillar, None)
+            if not isinstance(resolved, str) or not resolved.strip():
+                return {
+                    "success": False,
+                    "updated": False,
+                    "message": "Run:ai client_secret_pillar {} is missing or empty".format(
+                        client_secret_pillar
+                    ),
+                }
+            client_secret = resolved.strip()
+        elif isinstance(client_secret, str):
+            client_secret = client_secret.strip()
+        if not client_secret:
+            return {
+                "success": False,
+                "updated": False,
+                "message": "Run:ai access rule needs client_secret or client_secret_pillar",
+            }
+        if not group:
+            return {
+                "success": False,
+                "updated": False,
+                "message": "Run:ai access rule needs an SSO group name",
+            }
+
+        token = get_token(runai_url, client_id, client_secret, verify=verify)
+        if not token:
+            return {
+                "success": False,
+                "updated": False,
+                "message": "Failed to obtain Run:ai API token for client {}".format(
+                    client_id
+                ),
+            }
+
+        if not role_id:
+            roles, status, body = _list_all(
+                runai_url, "/api/v1/authorization/roles", token, verify=verify
+            )
+            if roles is None:
+                return {
+                    "success": False,
+                    "updated": False,
+                    "message": "Listing Run:ai roles failed with HTTP {}: {}".format(
+                        status, _redact(body, client_secret)[:200]
+                    ),
+                }
+            role = _find_role(roles, role_name)
+            if not role:
+                found = []
+                for item in roles:
+                    found.extend(_role_labels(item)[:1])
+                return {
+                    "success": False,
+                    "updated": False,
+                    "message": "Run:ai role {} was not found. Roles: {}".format(
+                        role_name, ", ".join(found[:12]) or "none"
+                    ),
+                }
+            role_id = role["id"]
+
+        resolved_scope = scope_id
+        if scope_type == "cluster" and not resolved_scope:
+            clusters, status, body = _cluster_list(runai_url, token, verify=verify)
+            if clusters is None:
+                return {
+                    "success": False,
+                    "updated": False,
+                    "message": "Listing Run:ai clusters failed with HTTP {}: {}".format(
+                        status, _redact(body, client_secret)[:200]
+                    ),
+                }
+            for cluster in clusters:
+                if isinstance(cluster, dict) and cluster.get("name") == cluster_name:
+                    resolved_scope = cluster.get("uuid") or ""
+                    break
+            if not resolved_scope:
+                return {
+                    "success": False,
+                    "updated": False,
+                    "message": "Run:ai cluster {} is not registered, so the access rule has no scope".format(
+                        cluster_name
+                    ),
+                }
+        if not resolved_scope:
+            return {
+                "success": False,
+                "updated": False,
+                "message": "Run:ai access rule needs scope_id for scope {}".format(
+                    scope_type
+                ),
+            }
+
+        rules, status, body = _list_all(
+            runai_url, "/api/v1/authorization/access-rules", token, verify=verify
+        )
+        if rules is None:
+            return {
+                "success": False,
+                "updated": False,
+                "message": "Listing Run:ai access rules failed with HTTP {}: {}".format(
+                    status, _redact(body, client_secret)[:200]
+                ),
+            }
+        for rule in rules:
+            if _rule_matches(
+                rule, subject_type, group, role_id, scope_type, resolved_scope
+            ):
+                return {
+                    "success": True,
+                    "updated": False,
+                    "message": "Run:ai access rule already grants role {} to {} {}".format(
+                        role_id, subject_type, group
+                    ),
+                }
+
+        payload = {
+            "subjectType": subject_type,
+            "subjectId": group,
+            "roleId": role_id,
+            "scopeType": scope_type,
+            "scopeId": resolved_scope,
+        }
+        if scope_type == "cluster":
+            payload["clusterId"] = resolved_scope
+        status, body = _request(
+            "POST",
+            "{}/api/v1/authorization/access-rules".format(runai_url.rstrip("/")),
+            token=token,
+            payload=payload,
+            verify=verify,
+        )
+        # Older builds reject clusterId. Newer ones require it. Retry once.
+        if status == 400 and isinstance(body, dict):
+            detail = json.dumps(body).lower()
+            if "clusterid" in detail and "clusterId" in payload:
+                payload.pop("clusterId")
+                status, body = _request(
+                    "POST",
+                    "{}/api/v1/authorization/access-rules".format(runai_url.rstrip("/")),
+                    token=token,
+                    payload=payload,
+                    verify=verify,
+                )
+            elif "clusterid" in detail:
+                payload["clusterId"] = resolved_scope
+                status, body = _request(
+                    "POST",
+                    "{}/api/v1/authorization/access-rules".format(runai_url.rstrip("/")),
+                    token=token,
+                    payload=payload,
+                    verify=verify,
+                )
+        if status in (200, 201, 204, 409):
+            return {
+                "success": True,
+                "updated": status != 409,
+                "message": "Run:ai access rule grants role {} to {} {} on {} {}".format(
+                    role_id, subject_type, group, scope_type, resolved_scope
+                ),
+            }
+        if isinstance(body, dict):
+            detail = json.dumps(body)
+        else:
+            detail = str(body) if body is not None else ""
+        return {
+            "success": False,
+            "updated": False,
+            "message": "Creating Run:ai access rule for {} failed with HTTP {}: {}".format(
+                group, status, _redact(detail, client_secret)[:200]
+            ),
+        }
+    except Exception as exc:
+        return {
+            "success": False,
+            "updated": False,
+            "message": "Failed to ensure Run:ai access rule for {}: {}".format(
+                group, _redact(str(exc), client_secret)[:150]
             ),
         }
 
