@@ -9,6 +9,7 @@ the cluster Helm chart needs as cluster.uid.
 import json
 import logging
 import os
+import re
 import time
 
 import salt.utils.decorators as decorators
@@ -269,6 +270,20 @@ def wait_api(runai_url, timeout=900, interval=15, verify=False):
     }
 
 
+def _helm_set(text, key):
+    """Return one --set value from the control plane's helm install command."""
+    if not text:
+        return None
+    command = text.replace("\\\n", " ").replace("\\n", " ").replace("\n", " ")
+    match = re.search(
+        r"--set(?:-string)?\s+{}=('[^']*'|\"[^\"]*\"|\S+)".format(re.escape(key)),
+        command,
+    )
+    if not match:
+        return None
+    return match.group(1).strip("'\"")
+
+
 def _install_info(runai_url, token, uuid, version, cluster_url=None, verify=False):
     params = {"version": version}
     if cluster_url:
@@ -361,17 +376,34 @@ def cluster_connect(
             cluster_url=cluster_url,
             verify=verify,
         )
-        bootstrap = body.get("bootstrapToken") if isinstance(body, dict) else None
-        if status != 200 or not bootstrap:
+        # 2.26 returns the helm command and no bootstrapToken field.
+        # 3.0 adds bootstrapToken. Either one is enough. Do not log the body:
+        # installationStr contains the token.
+        install_cmd = body.get("installationStr") if isinstance(body, dict) else ""
+        bootstrap = None
+        client_secret_value = None
+        if isinstance(body, dict):
+            bootstrap = body.get("bootstrapToken") or _helm_set(
+                install_cmd, "controlPlane.bootstrapToken"
+            )
+            client_secret_value = body.get("clientSecret") or _helm_set(
+                install_cmd, "controlPlane.clientSecret"
+            )
+        if status != 200 or not (bootstrap or client_secret_value):
             return {
                 "success": False,
                 "uuid": registered["uuid"],
                 "values_path": "",
-                "message": "Run:ai install-info for {} failed with HTTP {}: {}".format(
-                    registered["uuid"], status, str(body)[:200]
-                ),
+                "message": (
+                    "Run:ai install-info for {} returned HTTP {} without a "
+                    "bootstrap token or client secret"
+                ).format(registered["uuid"], status),
             }
-        control_plane = {"bootstrapToken": bootstrap}
+        control_plane = {}
+        if bootstrap:
+            control_plane["bootstrapToken"] = bootstrap
+        if client_secret_value:
+            control_plane["clientSecret"] = client_secret_value
         if runai_url:
             control_plane["url"] = runai_url.rstrip("/")
         cluster = {"uid": registered["uuid"]}
