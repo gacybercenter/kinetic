@@ -82,8 +82,12 @@ ensure_runai_ca_secret:
     - namespace: {{ runai_ns }}
     - secret_type: Opaque
     - labels:
+        app.kubernetes.io/managed-by: Helm
         run.ai/cluster-wide: "true"
         run.ai/name: runai-ca-cert
+    - annotations:
+        meta.helm.sh/release-name: {{ cp_release }}
+        meta.helm.sh/release-namespace: {{ cp_ns }}
     - data:
         runai-ca.pem: {{ runai_ca | yaml_dquote }}
     - require:
@@ -164,6 +168,7 @@ install_runai_backend:
       - k8s_helm: ensure_runai_repo
       - k8s: ensure_runai_namespace
       - k8s: ensure_runai_pull_secret
+      - k8s: ensure_runai_ca_secret
 {% endif %}
 
 {# Backend helm --wait is off. This polls the Management API, registers
