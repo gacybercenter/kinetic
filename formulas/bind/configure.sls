@@ -25,13 +25,16 @@ include:
 {# Honor a spec.type, then a misplaced service.type, else LoadBalancer. #}
 {% set service_type = provider_service_spec.get('type') or provider_service.get('type') or 'LoadBalancer' %}
 {% do provider_service_spec.update({'type': service_type}) %}
-{% if bindy_ip and service_type == 'LoadBalancer' and not provider_service_spec.get('loadBalancerIP') %}
-{% do provider_service_spec.update({'loadBalancerIP': bindy_ip}) %}
-{% endif %}
+{# MetalLB refuses a Service that has both loadBalancerIPs and spec.loadBalancerIP.
+   Pin with the annotation. If the spec already names an IP, leave that alone. #}
 {% set provider_annotations = {
   'metallb.universe.tf/address-pool': 'bindy-dns',
-  'metallb.universe.tf/loadBalancerIPs': bindy_ip,
 } if bindy_ip else {} %}
+{% if bindy_ip and service_type == 'LoadBalancer' and not provider_service_spec.get('loadBalancerIP') %}
+{% do provider_annotations.update({
+  'metallb.universe.tf/loadBalancerIPs': bindy_ip,
+}) %}
+{% endif %}
 {% do provider_annotations.update(provider_service.get('annotations') or {}) %}
 {% if 'type' in provider_service %}
 {% do provider_service.pop('type') %}
@@ -67,8 +70,9 @@ bindy_instance_{{ instance['name'] }}:
 {%- endif %}
 {% endif %}
 
-{# loadBalancerIP and the MetalLB annotation pin res-k8s:dns:ip. That address
-   still has to be in the bindy-dns MetalLB pool, which install.sls creates.
+{# The MetalLB annotation pins res-k8s:dns:ip. That address still has to be
+   in the bindy-dns pool, which install.sls creates. Do not also set
+   spec.loadBalancerIP; MetalLB will not allocate if both are present.
    User annotations and an explicit service spec win. #}
 {% if provider.get('name') and not provider.get('spec') %}
 bindy_provider_{{ provider['name'] }}:
