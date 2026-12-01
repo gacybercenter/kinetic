@@ -1,10 +1,9 @@
 include:
   - /formulas/bind/install
 
-{# Bind9Cluster and Bind9Instance specs are the CRD spec, unchanged.
-   allowQuery and allowTransfer have no operator defaults. Omit them and
-   BIND refuses queries and transfers. role on an instance is required.
-   Volumes, if set, use the cluster StorageClass. #}
+{# Specs are the CRD spec, unchanged. allowQuery and allowTransfer have no
+   operator defaults. role on an instance is required. The provider is
+   cluster-scoped; primary.service is the LoadBalancer it creates. #}
 {% set dns = salt['pillar.get']('res-k8s:dns', {}) %}
 {% set bindy_ns = dns.get('namespace', 'bindy-system') %}
 {% set bindy_ip = (dns.get('ip') or '') | trim %}
@@ -33,54 +32,29 @@ include:
 {% endif %}
 
 {% if cluster.get('name') and cluster.get('spec') %}
-{% set cluster_doc = {
-  'apiVersion': 'bindy.firestoned.io/v1beta1',
-  'kind': 'Bind9Cluster',
-  'metadata': {'name': cluster['name'], 'namespace': bindy_ns},
-  'spec': cluster['spec'],
-} %}
-bindy_cluster_manifest:
-  file.managed:
-    - name: /var/cache/kinetic/bindy-cluster.json
-    - contents: {{ cluster_doc | tojson }}
-    - mode: 644
-    - makedirs: True
-
 bindy_cluster_{{ cluster['name'] }}:
-  cmd.run:
-    - name: kubectl apply -f /var/cache/kinetic/bindy-cluster.json
+  bindy.cluster_present:
+    - name: {{ cluster['name'] }}
+    - namespace: {{ bindy_ns }}
+    - spec: {{ cluster['spec'] | tojson }}
     - require:
       - cmd: wait_bindy_operator
-      - file: bindy_cluster_manifest
 {% endif %}
 
 {% if instance.get('name') and instance.get('spec') %}
-{% set instance_doc = {
-  'apiVersion': 'bindy.firestoned.io/v1beta1',
-  'kind': 'Bind9Instance',
-  'metadata': {'name': instance['name'], 'namespace': bindy_ns},
-  'spec': instance['spec'],
-} %}
-bindy_instance_manifest:
-  file.managed:
-    - name: /var/cache/kinetic/bindy-instance.json
-    - contents: {{ instance_doc | tojson }}
-    - mode: 644
-    - makedirs: True
-
 bindy_instance_{{ instance['name'] }}:
-  cmd.run:
-    - name: kubectl apply -f /var/cache/kinetic/bindy-instance.json
+  bindy.instance_present:
+    - name: {{ instance['name'] }}
+    - namespace: {{ bindy_ns }}
+    - spec: {{ instance['spec'] | tojson }}
     - require:
       - cmd: wait_bindy_operator
-      - file: bindy_instance_manifest
-{%- if cluster.get('name') %}
-      - cmd: bindy_cluster_{{ cluster['name'] }}
+{%- if cluster.get('name') and cluster.get('spec') %}
+      - bindy: bindy_cluster_{{ cluster['name'] }}
 {%- endif %}
 {% endif %}
 
-{# Cluster-scoped. primary.service is the LoadBalancer the operator creates.
-   loadBalancerIPs pins res-k8s:dns:ip. That address still has to be in the
+{# loadBalancerIPs pins res-k8s:dns:ip. That address still has to be in the
    bindy-dns MetalLB pool, which install.sls creates. User annotations win. #}
 {% if provider.get('name') and not provider.get('spec') %}
 bindy_provider_{{ provider['name'] }}:
@@ -88,25 +62,12 @@ bindy_provider_{{ provider['name'] }}:
     - name: {{ provider['name'] }}
     - comment: "res-k8s:dns:provider.spec is missing. ClusterBind9Provider needs allowQuery and allowTransfer; they have no operator default."
 {% elif provider.get('name') and provider.get('spec') %}
-{% set provider_doc = {
-  'apiVersion': 'bindy.firestoned.io/v1beta1',
-  'kind': 'ClusterBind9Provider',
-  'metadata': {'name': provider['name']},
-  'spec': provider_spec,
-} %}
-bindy_provider_manifest:
-  file.managed:
-    - name: /var/cache/kinetic/bindy-provider.json
-    - contents: {{ provider_doc | tojson }}
-    - mode: 644
-    - makedirs: True
-
 bindy_provider_{{ provider['name'] }}:
-  cmd.run:
-    - name: kubectl apply -f /var/cache/kinetic/bindy-provider.json
+  bindy.provider_present:
+    - name: {{ provider['name'] }}
+    - spec: {{ provider_spec | tojson }}
     - require:
       - cmd: wait_bindy_operator
-      - file: bindy_provider_manifest
 {%- if bindy_ip %}
       - k8s: ensure_bindy_metallb_advertisement
 {%- endif %}
