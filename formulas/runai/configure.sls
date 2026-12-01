@@ -201,6 +201,24 @@ register_runai_cluster:
       - k8s_helm: install_runai_backend
 {% endif %}
 
+{# SSO group admins gets System administrator on this cluster. The role id
+   is looked up. The cluster must already be registered so the scope UUID
+   exists. The groups claim is matched later, at login. #}
+{% if runai_api.get('client_id') and runai_api.get('client_secret') and runai_url and connect_version %}
+runai_admins_system_admin:
+  runai.access_rule_present:
+    - name: admins-system-admin
+    - runai_url: {{ runai_url | yaml_dquote }}
+    - client_id: {{ runai_api['client_id'] | yaml_dquote }}
+    - client_secret_pillar: {{ api_secret_pillar }}
+    - cluster_name: {{ cluster_name | yaml_dquote }}
+    - group: admins
+    - role_name: System administrator
+    - verify: false
+    - require:
+      - runai: register_runai_cluster
+{% endif %}
+
 {% if not cluster_values %}
 install_runai_cluster:
   test.fail_without_changes:
