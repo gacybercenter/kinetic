@@ -31,3 +31,32 @@ wait_bindy_operator:
     - name: kubectl wait --for=condition=available --timeout=300s deployment/bindy -n {{ bindy_ns }}
     - require:
       - cmd: install_bindy
+
+{# One address, advertised on L2 the same way as the ingress pools.
+   MetalLB wants a range even for a single IP. #}
+{% set bindy_ip = (bindy.get('ip') or '') | trim %}
+{% set metallb_ns = bindy.get('metallb_namespace', 'metallb-system') %}
+{% if not bindy_ip %}
+ensure_bindy_metallb_pool:
+  test.fail_without_changes:
+    - name: bindy-dns
+    - comment: "res-k8s:dns:ip is missing. MetalLB needs that address for the bindy pool."
+{% else %}
+ensure_bindy_metallb_pool:
+  k8s.metallb_pool_present:
+    - namespace: unused-namespace
+    - pool_name: bindy-dns
+    - addresses:
+      - {{ bindy_ip }}-{{ bindy_ip }}
+    - metallb_namespace: {{ metallb_ns }}
+
+ensure_bindy_metallb_advertisement:
+  k8s.metallb_l2_advertisement_present:
+    - namespace: unused-namespace
+    - advertisement_name: bindy-dns-l2
+    - pool_names:
+      - bindy-dns
+    - metallb_namespace: {{ metallb_ns }}
+    - require:
+      - k8s: ensure_bindy_metallb_pool
+{% endif %}
