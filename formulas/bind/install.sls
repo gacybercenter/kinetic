@@ -28,6 +28,6 @@ install_bindy:
 
 wait_bindy_operator:
   cmd.run:
-    - name: kubectl wait --for=condition=available --timeout=300s deployment/bind9-operator -n {{ bindy_ns }}
+    - name: kubectl wait --for=condition=available --timeout=300s deployment/bindy -n {{ bindy_ns }}
     - require:
       - cmd: install_bindy
