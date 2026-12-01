@@ -5,7 +5,7 @@ include:
    allowQuery and allowTransfer have no operator defaults. Omit them and
    BIND refuses queries and transfers. role on an instance is required.
    Volumes, if set, use the cluster StorageClass. #}
-{% set dns = pillar.get('res-k8s:dns', {}) %}
+{% set dns = salt['pillar.get']('res-k8s:dns', {}) %}
 {% set bindy_ns = dns.get('namespace', 'bindy-system') %}
 {% set cluster = dns.get('cluster') or {} %}
 {% set instance = dns.get('instance') or {} %}

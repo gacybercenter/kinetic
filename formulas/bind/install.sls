@@ -2,7 +2,7 @@
    CRDs, RBAC, and the bindcar TokenReview pieces. Storage is left to the
    cluster StorageClass; the local-path provisioner in the guide is only
    for Kind. res-k8s:dns:version moves off the pin. #}
-{% set bindy = pillar.get('res-k8s:dns', {}) %}
+{% set bindy = salt['pillar.get']('res-k8s:dns', {}) %}
 {% set bindy_ns = bindy.get('namespace', 'bindy-system') %}
 {% set bindy_version = bindy.get('version', 'v0.8.3') %}
 {% set bindy_manifest = '/var/cache/kinetic/bindy-' ~ bindy_version ~ '-install.yaml' %}
