@@ -3,14 +3,16 @@ include:
 
 {# Specs are the CRD spec, unchanged. allowQuery and allowTransfer have no
    operator defaults. role on an instance is required. The provider is
-   cluster-scoped; primary.service is the LoadBalancer it creates. #}
+   cluster-scoped. v0.8.3 exposes DNS from primary.service.spec, not
+   primary.service.type; that field is unknown and the apiserver drops it,
+   so the operator would leave the Service as ClusterIP. #}
 {% set dns = salt['pillar.get']('res-k8s:dns', {}) %}
 {% set bindy_ns = dns.get('namespace', 'bindy-system') %}
 {% set bindy_ip = (dns.get('ip') or '') | trim %}
 {% set cluster = dns.get('cluster') or {} %}
 {% set instance = dns.get('instance') or {} %}
 {% set provider = dns.get('provider') or {} %}
-{# Copy spec so the MetalLB annotation merge does not mutate pillar. #}
+{# Copy spec so the MetalLB merge does not mutate pillar. #}
 {% set provider_spec = {} %}
 {% if provider.get('spec') %}
 {% do provider_spec.update(provider['spec']) %}
@@ -18,14 +20,25 @@ include:
 {% do provider_primary.update(provider['spec'].get('primary') or {}) %}
 {% set provider_service = {} %}
 {% do provider_service.update((provider['spec'].get('primary') or {}).get('service') or {}) %}
+{% set provider_service_spec = {} %}
+{% do provider_service_spec.update(provider_service.get('spec') or {}) %}
+{# Honor a spec.type, then a misplaced service.type, else LoadBalancer. #}
+{% set service_type = provider_service_spec.get('type') or provider_service.get('type') or 'LoadBalancer' %}
+{% do provider_service_spec.update({'type': service_type}) %}
+{% if bindy_ip and service_type == 'LoadBalancer' and not provider_service_spec.get('loadBalancerIP') %}
+{% do provider_service_spec.update({'loadBalancerIP': bindy_ip}) %}
+{% endif %}
 {% set provider_annotations = {
   'metallb.universe.tf/address-pool': 'bindy-dns',
   'metallb.universe.tf/loadBalancerIPs': bindy_ip,
 } if bindy_ip else {} %}
 {% do provider_annotations.update(provider_service.get('annotations') or {}) %}
+{% if 'type' in provider_service %}
+{% do provider_service.pop('type') %}
+{% endif %}
 {% do provider_service.update({
-  'type': provider_service.get('type') or 'LoadBalancer',
   'annotations': provider_annotations,
+  'spec': provider_service_spec,
 }) %}
 {% do provider_primary.update({'service': provider_service}) %}
 {% do provider_spec.update({'primary': provider_primary}) %}
@@ -54,8 +67,9 @@ bindy_instance_{{ instance['name'] }}:
 {%- endif %}
 {% endif %}
 
-{# loadBalancerIPs pins res-k8s:dns:ip. That address still has to be in the
-   bindy-dns MetalLB pool, which install.sls creates. User annotations win. #}
+{# loadBalancerIP and the MetalLB annotation pin res-k8s:dns:ip. That address
+   still has to be in the bindy-dns MetalLB pool, which install.sls creates.
+   User annotations and an explicit service spec win. #}
 {% if provider.get('name') and not provider.get('spec') %}
 bindy_provider_{{ provider['name'] }}:
   test.fail_without_changes:

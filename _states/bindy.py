@@ -58,8 +58,9 @@ def provider_present(name, spec):
     """
     Ensure a cluster-scoped ClusterBind9Provider exists.
 
-    primary.service.type LoadBalancer is how the operator exposes DNS.
-    MetalLB annotations on that service pin the address.
+    primary.service.spec.type LoadBalancer is how the operator exposes DNS.
+    The v0.8.3 CRD does not accept primary.service.type. MetalLB annotations
+    and spec.loadBalancerIP pin the address.
     """
     return _call(
         "kinetic_bindy.provider_present",
