@@ -12,8 +12,8 @@ def __virtual__():
     return False, "kinetic_bindy execution module is not available"
 
 
-def _call(name, fun, comment_prefix, **kwargs):
-    ret = {"name": name, "result": False, "comment": "", "changes": {}}
+def _call(fun, comment_prefix, **kwargs):
+    ret = {"name": kwargs.get("name"), "result": False, "comment": "", "changes": {}}
     try:
         result = __salt__[fun](**kwargs)
         ret["result"] = result.get("success", False)
@@ -35,7 +35,6 @@ def cluster_present(name, namespace, spec):
     default; omit them and BIND refuses queries and transfers.
     """
     return _call(
-        name,
         "kinetic_bindy.cluster_present",
         "Failed to ensure Bind9Cluster {}".format(name),
         name=name,
@@ -47,7 +46,6 @@ def cluster_present(name, namespace, spec):
 def instance_present(name, namespace, spec):
     """Ensure a Bind9Instance exists. spec.role is required."""
     return _call(
-        name,
         "kinetic_bindy.instance_present",
         "Failed to ensure Bind9Instance {}".format(name),
         name=name,
@@ -64,7 +62,6 @@ def provider_present(name, spec):
     MetalLB annotations on that service pin the address.
     """
     return _call(
-        name,
         "kinetic_bindy.provider_present",
         "Failed to ensure ClusterBind9Provider {}".format(name),
         name=name,
