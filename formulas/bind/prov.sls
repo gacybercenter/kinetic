@@ -10,6 +10,7 @@ include:
 {% set bindy_ns = dns.get('namespace', 'bindy-system') %}
 {% set provider = dns.get('provider') or {} %}
 {% set zones = dns.get('zones') or [] %}
+{% set records = dns.get('records') or [] %}
 
 {% for zone in zones %}
 {% set zone_spec = zone.get('spec') or {} %}
@@ -29,5 +30,49 @@ bindy_zone_{{ zone['name'] }}:
 {%- if provider.get('name') and provider.get('spec') %}
       - bindy: bindy_provider_{{ provider['name'] }}
 {%- endif %}
+{% endif %}
+{% endfor %}
+
+{# ARecord and the other record kinds. labels have to match the zone's
+   recordsFrom selector or the zone never publishes them. spec is the CRD
+   spec: name is the name inside the zone, ipv4Addresses is the RRset. #}
+{% for record in records %}
+{% set kind = record.get('kind') or 'ARecord' %}
+{% set state = {
+  'ARecord': 'a_record_present',
+  'AAAARecord': 'aaaa_record_present',
+  'CNAMERecord': 'cname_record_present',
+  'MXRecord': 'mx_record_present',
+  'TXTRecord': 'txt_record_present',
+  'NSRecord': 'ns_record_present',
+  'SRVRecord': 'srv_record_present',
+  'CAARecord': 'caa_record_present',
+  'PTRRecord': 'ptr_record_present',
+}.get(kind) %}
+{% set record_spec = record.get('spec') or {} %}
+{% set record_labels = record.get('labels') or {} %}
+{% if record.get('name') and not state %}
+bindy_record_{{ record['name'] }}:
+  test.fail_without_changes:
+    - name: {{ record['name'] }}
+    - comment: "res-k8s:dns:records entry {{ record['name'] }} has kind {{ kind }}, which is not a Bindy record."
+{% elif record.get('name') and (not record_spec or not record_labels) %}
+bindy_record_{{ record['name'] }}:
+  test.fail_without_changes:
+    - name: {{ record['name'] }}
+    - comment: "res-k8s:dns:records entry {{ record['name'] }} needs spec and labels. The zone selector only sees matching labels."
+{% elif record.get('name') %}
+bindy_record_{{ record['name'] }}:
+  bindy.{{ state }}:
+    - name: {{ record['name'] }}
+    - namespace: {{ bindy_ns }}
+    - labels: {{ record_labels | tojson }}
+    - spec: {{ record_spec | tojson }}
+    - require:
+{%- for zone in zones if zone.get('name') and zone.get('spec') %}
+      - bindy: bindy_zone_{{ zone['name'] }}
+{%- else %}
+      - cmd: wait_bindy_operator
+{%- endfor %}
 {% endif %}
 {% endfor %}
