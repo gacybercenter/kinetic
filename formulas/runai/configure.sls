@@ -51,13 +51,12 @@ include:
 {% set connect_values = '/var/cache/kinetic/runai-cluster-connect.yaml' %}
 {# HTTPRoutes are not chart resources. The control-plane chart can create
    Ingress or HTTPRoute objects, and both fight the Traefik Gateway this
-   cluster already has. Salt owns the routes from res-k8s:runai:gateway.
+   cluster already has. Salt owns the routes from res-k8s:gpu:runai:gateway.
    TLS terminates on the Gateway listener (websecure on traefik-internal),
    so the route has no TLS block. Backend names and ports are the Services
-   the chart creates; confirm with kubectl get svc -n <namespace>. A route
-   is skipped when service or port is missing. The gpu:runai keys are the
-   old location and are only used when res-k8s:runai:gateway is absent. #}
-{% set runai_gw = salt['pillar.get']('res-k8s:runai:gateway') or {} %}
+   the chart creates. A route is skipped when service or port is missing.
+   gateway_name / httproutes on gpu:runai are the old location. #}
+{% set runai_gw = runai.get('gateway') or {} %}
 {% set routes = runai_gw.get('routes') or runai_gw.get('httproutes') or runai.get('httproutes') or [] %}
 {% set route_gateway = runai_gw.get('name', runai.get('gateway_name', 'traefik-internal')) %}
 {% set route_gateway_ns = runai_gw.get('namespace', runai.get('gateway_namespace', 'ingress')) %}
@@ -285,7 +284,7 @@ runai_httproute_{{ route_name }}:
 runai_httproute_{{ route_name or loop.index }}:
   test.fail_without_changes:
     - name: {{ route_name or 'runai-httproute' }}
-    - comment: "res-k8s:runai:gateway:routes entries need name, service, port, and hostnames."
+    - comment: "res-k8s:gpu:runai:gateway:routes entries need name, service, port, and hostnames."
 {% endif %}
 {% endfor %}
 
