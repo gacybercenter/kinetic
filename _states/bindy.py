@@ -75,6 +75,23 @@ def provider_present(name, spec):
     )
 
 
+def zone_present(name, namespace, spec):
+    """
+    Ensure a DNSZone exists.
+
+    soaRecord needs adminEmail, expire, negativeTtl, primaryNs, refresh,
+    retry, and serial. recordsFrom selects the records. clusterRef is the
+    Bind9Cluster or ClusterBind9Provider name.
+    """
+    return _call(
+        "kinetic_bindy.zone_present",
+        "Failed to ensure DNSZone {}".format(name),
+        name=name,
+        namespace=namespace,
+        spec=spec,
+    )
+
+
 def a_record_present(
     name,
     namespace,

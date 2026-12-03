@@ -271,6 +271,18 @@ def provider_present(name, spec):
     return _present("ClusterBind9Provider", "clusterbind9providers", name, spec)
 
 
+def zone_present(name, namespace, spec):
+    """
+    Ensure a namespaced DNSZone exists.
+
+    spec.soaRecord needs adminEmail, expire, negativeTtl, primaryNs, refresh,
+    retry, and serial. Omit any of those and the apiserver rejects the object.
+    clusterRef names the Bind9Cluster or ClusterBind9Provider that serves it.
+    recordsFrom is the label selector that finds records for this zone.
+    """
+    return _present("DNSZone", "dnszones", name, spec, namespace=namespace)
+
+
 def _record(kind, plural, name, namespace, labels, fields, required, annotations=None, spec=None):
     """Build one record spec and ensure the CR. fields with None are omitted."""
     try:

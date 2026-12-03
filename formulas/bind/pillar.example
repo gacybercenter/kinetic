@@ -1,0 +1,38 @@
+# formulas/bind reads res-k8s:dns.
+# zones[].spec is the DNSZone spec. soaRecord must include expire,
+# negativeTtl, refresh, and retry; primaryNs, adminEmail, and serial are
+# not enough. clusterRef is the provider name below, not clusterProviderRef.
+# Records with metadata.labels.zone == rsc.gacyberrange.org are selected.
+
+res-k8s:
+  dns:
+    namespace: bindy-system
+    ip: 10.150.1.53
+    provider:
+      name: production-dns
+      spec:
+        version: "9.18"
+        primary:
+          replicas: 1
+        global:
+          allowQuery:
+            - 0.0.0.0/0
+          allowTransfer:
+            - 10.0.0.0/8
+    zones:
+      - name: rsc-gacyberrange-org
+        spec:
+          zoneName: rsc.gacyberrange.org
+          clusterRef: production-dns
+          recordsFrom:
+            - selector:
+                matchLabels:
+                  zone: rsc.gacyberrange.org
+          soaRecord:
+            primaryNs: ns1.rsc.gacyberrange.org.
+            adminEmail: admin.rsc.gacyberrange.org.
+            serial: 2026120301
+            refresh: 3600
+            retry: 600
+            expire: 604800
+            negativeTtl: 86400
