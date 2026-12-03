@@ -4,8 +4,9 @@ include:
 {# DNSZone specs are the CRD spec. soaRecord needs adminEmail, expire,
    negativeTtl, primaryNs, refresh, retry, and serial; the apiserver rejects
    a partial SOA. clusterRef is the ClusterBind9Provider or Bind9Cluster
-   name. The v0.8.3 CRD has no clusterProviderRef. recordsFrom is how this
-   zone finds its records. #}
+   name. The v0.8.3 CRD has no clusterProviderRef. bind9InstancesFrom is
+   what selects the Bind9Instance resources; clusterRef does not. recordsFrom
+   is how this zone finds its records. #}
 {% set dns = salt['pillar.get']('res-k8s:dns', {}) %}
 {% set bindy_ns = dns.get('namespace', 'bindy-system') %}
 {% set provider = dns.get('provider') or {} %}

@@ -277,7 +277,9 @@ def zone_present(name, namespace, spec):
 
     spec.soaRecord needs adminEmail, expire, negativeTtl, primaryNs, refresh,
     retry, and serial. Omit any of those and the apiserver rejects the object.
-    clusterRef names the Bind9Cluster or ClusterBind9Provider that serves it.
+    clusterRef names the Bind9Cluster or ClusterBind9Provider. v0.8.3 does not
+    serve the zone from that field: bind9InstancesFrom selects the instances.
+    Without it the zone never sets status.zoneRef, and records stay NotSelected.
     recordsFrom is the label selector that finds records for this zone.
     """
     return _present("DNSZone", "dnszones", name, spec, namespace=namespace)

@@ -2,6 +2,8 @@
 # zones[].spec is the DNSZone spec. soaRecord must include expire,
 # negativeTtl, refresh, and retry; primaryNs, adminEmail, and serial are
 # not enough. clusterRef is the provider name below, not clusterProviderRef.
+# v0.8.3 does not serve a zone from clusterRef. bind9InstancesFrom is what
+# picks the Bind9Instance resources; without it the zone never tags records.
 # Records with metadata.labels.zone == rsc.gacyberrange.org are selected.
 
 res-k8s:
@@ -24,6 +26,11 @@ res-k8s:
         spec:
           zoneName: rsc.gacyberrange.org
           clusterRef: production-dns
+          bind9InstancesFrom:
+            - selector:
+                matchLabels:
+                  bindy.firestoned.io/cluster: production-dns
+                  bindy.firestoned.io/role: primary
           recordsFrom:
             - selector:
                 matchLabels:
