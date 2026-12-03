@@ -229,32 +229,6 @@ ensure_runai_admin_secret:
     - require:
       - k8s: ensure_runai_namespace
 {% endif %}
-{% if not cp_values %}
-install_runai_backend:
-  test.fail_without_changes:
-    - name: {{ cp_release }}
-    - comment: "res-k8s:gpu:runai:values:controlPlane is missing. That dict is passed to helm as the control-plane chart values."
-{% else %}
-install_runai_backend:
-  k8s_helm.helm_release_present:
-    - release_name: {{ cp_release }}
-    - chart_name: {{ cp_chart | yaml_dquote }}
-    - namespace: {{ cp_ns }}
-    - pillar_key: res-k8s:gpu:runai:values:{{ cp_values_key }}
-{%- if cp_version %}
-    - version: {{ cp_version | yaml_dquote }}
-{%- endif %}
-    - wait: true
-    - wait_timeout: 900
-    - wait_interval: 15
-    - require:
-      - k8s_helm: ensure_runai_repo
-      - k8s_helm: install_kube_prometheus_stack
-      - k8s: ensure_runai_namespace
-      - k8s: ensure_runai_pull_secret
-      - k8s: ensure_runai_ca_secret
-{% endif %}
-
 {% for ws_ns in ws_namespaces %}
 runai_websocket_middleware_{{ ws_ns }}:
   k8s.middleware_present:
@@ -314,6 +288,42 @@ runai_httproute_{{ route_name or loop.index }}:
     - comment: "res-k8s:runai:gateway:routes entries need name, service, port, and hostnames."
 {% endif %}
 {% endfor %}
+
+{% if not cp_values %}
+install_runai_backend:
+  test.fail_without_changes:
+    - name: {{ cp_release }}
+    - comment: "res-k8s:gpu:runai:values:controlPlane is missing. That dict is passed to helm as the control-plane chart values."
+{% else %}
+{# Routes first. The control-plane upgrade probes its public URL, and that
+   path is the HTTPRoute on the Traefik Gateway. #}
+install_runai_backend:
+  k8s_helm.helm_release_present:
+    - release_name: {{ cp_release }}
+    - chart_name: {{ cp_chart | yaml_dquote }}
+    - namespace: {{ cp_ns }}
+    - pillar_key: res-k8s:gpu:runai:values:{{ cp_values_key }}
+{%- if cp_version %}
+    - version: {{ cp_version | yaml_dquote }}
+{%- endif %}
+    - wait: true
+    - wait_timeout: 900
+    - wait_interval: 15
+    - require:
+      - k8s_helm: ensure_runai_repo
+      - k8s_helm: install_kube_prometheus_stack
+      - k8s: ensure_runai_namespace
+      - k8s: ensure_runai_pull_secret
+      - k8s: ensure_runai_ca_secret
+{%- for route in routes %}
+{%- set req_name = route.get('name') %}
+{%- if req_name and route.get('service') and route.get('port') and route.get('hostnames') %}
+      - k8s: runai_httproute_{{ req_name }}
+{%- else %}
+      - test: runai_httproute_{{ req_name or loop.index }}
+{%- endif %}
+{%- endfor %}
+{% endif %}
 
 {# Backend helm --wait is off. This polls the Management API, registers
    the cluster, and writes cluster.uid plus a fresh bootstrapToken. That
