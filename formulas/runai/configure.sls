@@ -49,6 +49,30 @@ include:
 {% set cluster_name = cluster_values.get('name', runai.get('cluster_name', 'rsc')) %}
 {% set connect_version = cluster_version or cp_version %}
 {% set connect_values = '/var/cache/kinetic/runai-cluster-connect.yaml' %}
+{# HTTPRoutes are not chart resources. The control-plane chart can create
+   Ingress or HTTPRoute objects, and both fight the Traefik Gateway this
+   cluster already has. Salt owns the routes from res-k8s:runai:gateway.
+   TLS terminates on the Gateway listener (websecure on traefik-internal),
+   so the route has no TLS block. Backend names and ports are the Services
+   the chart creates; confirm with kubectl get svc -n <namespace>. A route
+   is skipped when service or port is missing. The gpu:runai keys are the
+   old location and are only used when res-k8s:runai:gateway is absent. #}
+{% set runai_gw = salt['pillar.get']('res-k8s:runai:gateway') or {} %}
+{% set routes = runai_gw.get('routes') or runai_gw.get('httproutes') or runai.get('httproutes') or [] %}
+{% set route_gateway = runai_gw.get('name', runai.get('gateway_name', 'traefik-internal')) %}
+{% set route_gateway_ns = runai_gw.get('namespace', runai.get('gateway_namespace', 'ingress')) %}
+{% set route_section = runai_gw.get('section', runai.get('gateway_section', 'websecure')) %}
+{# Traefik Middleware is namespaced, and an HTTPRoute can only ExtensionRef
+   one in its own namespace. One websocket-headers per namespace that asks. #}
+{% set ws_namespaces = [] %}
+{% for route in routes %}
+{% if route.get('websocket') %}
+{% set ws_ns = route.get('namespace', cp_ns) %}
+{% if ws_ns not in ws_namespaces %}
+{% do ws_namespaces.append(ws_ns) %}
+{% endif %}
+{% endif %}
+{% endfor %}
 
 ensure_runai_repo:
   k8s_helm.helm_repo_present:
@@ -230,6 +254,66 @@ install_runai_backend:
       - k8s: ensure_runai_pull_secret
       - k8s: ensure_runai_ca_secret
 {% endif %}
+
+{% for ws_ns in ws_namespaces %}
+runai_websocket_middleware_{{ ws_ns }}:
+  k8s.middleware_present:
+    - name: websocket-headers
+    - namespace: {{ ws_ns }}
+    - headers:
+        customRequestHeaders:
+          Connection: {{ 'Upgrade' | yaml_dquote }}
+          Upgrade: {{ 'websocket' | yaml_dquote }}
+    - require:
+      - k8s: ensure_runai_namespace
+{% endfor %}
+
+{% for route in routes %}
+{% set route_name = route.get('name') %}
+{% set route_ns = route.get('namespace', cp_ns) %}
+{% set route_hosts = route.get('hostnames') or [] %}
+{% set route_svc = route.get('service') %}
+{% set route_port = route.get('port') %}
+{% set route_path = route.get('path', '/') %}
+{% set route_ws = route.get('websocket') %}
+{% if route_name and route_svc and route_port and route_hosts %}
+runai_httproute_{{ route_name }}:
+  k8s.httproute_present:
+    - name: {{ route_name }}
+    - namespace: {{ route_ns }}
+    - parent_refs:
+        - name: {{ route.get('gateway_name', route_gateway) }}
+          namespace: {{ route.get('gateway_namespace', route_gateway_ns) }}
+          sectionName: {{ route.get('gateway_section', route_section) }}
+    - hostnames: {{ route_hosts | tojson }}
+    - rules:
+        - matches:
+            - path:
+                type: PathPrefix
+                value: {{ route_path | yaml_dquote }}
+{%- if route_ws %}
+          filters:
+            - type: ExtensionRef
+              extensionRef:
+                group: traefik.io
+                kind: Middleware
+                name: websocket-headers
+{%- endif %}
+          backendRefs:
+            - name: {{ route_svc }}
+              port: {{ route_port }}
+    - require:
+      - k8s: ensure_runai_namespace
+{%- if route_ws %}
+      - k8s: runai_websocket_middleware_{{ route_ns }}
+{%- endif %}
+{% else %}
+runai_httproute_{{ route_name or loop.index }}:
+  test.fail_without_changes:
+    - name: {{ route_name or 'runai-httproute' }}
+    - comment: "res-k8s:runai:gateway:routes entries need name, service, port, and hostnames."
+{% endif %}
+{% endfor %}
 
 {# Backend helm --wait is off. This polls the Management API, registers
    the cluster, and writes cluster.uid plus a fresh bootstrapToken. That
