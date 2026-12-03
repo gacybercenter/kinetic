@@ -43,6 +43,48 @@ res-k8s:
             retry: 600
             expire: 604800
             negativeTtl: 86400
+      - name: int-rsc-gacyberrange-org
+        spec:
+          zoneName: int.rsc.gacyberrange.org
+          clusterRef: production-dns
+          bind9InstancesFrom:
+            - selector:
+                matchLabels:
+                  bindy.firestoned.io/cluster: production-dns
+                  bindy.firestoned.io/role: primary
+          recordsFrom:
+            - selector:
+                matchLabels:
+                  zone: int.rsc.gacyberrange.org
+          soaRecord:
+            primaryNs: ns1.int.rsc.gacyberrange.org.
+            adminEmail: admin.int.rsc.gacyberrange.org.
+            serial: 2026120302
+            refresh: 3600
+            retry: 600
+            expire: 604800
+            negativeTtl: 86400
+      - name: runai-int-gacyberrange-org
+        spec:
+          zoneName: runai.int.gacyberrange.org
+          clusterRef: production-dns
+          bind9InstancesFrom:
+            - selector:
+                matchLabels:
+                  bindy.firestoned.io/cluster: production-dns
+                  bindy.firestoned.io/role: primary
+          recordsFrom:
+            - selector:
+                matchLabels:
+                  zone: runai.int.gacyberrange.org
+          soaRecord:
+            primaryNs: ns1.runai.int.gacyberrange.org.
+            adminEmail: admin.runai.int.gacyberrange.org.
+            serial: 2026120303
+            refresh: 3600
+            retry: 600
+            expire: 604800
+            negativeTtl: 86400
     # kind defaults to ARecord. labels.zone must match the zone selector.
     # spec.name is the name inside the zone, not the object name.
     records:
@@ -137,3 +179,31 @@ res-k8s:
           name: swift
           ipv4Addresses:
             - 10.150.1.247
+      - name: int-rsc-api-logger
+        labels:
+          zone: int.rsc.gacyberrange.org
+        spec:
+          name: api.logger
+          ipv4Addresses:
+            - 10.150.1.43
+      - name: int-rsc-docs
+        labels:
+          zone: int.rsc.gacyberrange.org
+        spec:
+          name: docs
+          ipv4Addresses:
+            - 10.150.1.43
+      - name: int-rsc-logger
+        labels:
+          zone: int.rsc.gacyberrange.org
+        spec:
+          name: logger
+          ipv4Addresses:
+            - 10.150.1.43
+      - name: int-rsc-res-ceph
+        labels:
+          zone: int.rsc.gacyberrange.org
+        spec:
+          name: res-ceph
+          ipv4Addresses:
+            - 10.150.1.43
