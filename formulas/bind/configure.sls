@@ -86,6 +86,7 @@ bindy_provider_{{ provider['name'] }}:
     - spec: {{ provider_spec | tojson }}
     - require:
       - cmd: wait_bindy_operator
+      - k8s: bindy_bindcar_tokenreview_binding
 {%- if bindy_ip %}
       - k8s: ensure_bindy_metallb_advertisement
 {%- endif %}
