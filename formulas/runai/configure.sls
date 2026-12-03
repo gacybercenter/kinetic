@@ -62,10 +62,12 @@ ensure_runai_repo:
    fails because the CRDs exceed the last-applied-configuration annotation
    limit. Server-side apply is the README's path, then the release installs
    the operator. crds.enabled stays false so the release does not fight that
-   apply. The nil selector flags make Prometheus scrape Run:ai monitors,
-   which do not carry this release's label. prometheus_crds_version pins both
-   the CRDs and the operator chart. res-k8s:gpu:runai:prometheus:values is
-   extra chart values (storage, Grafana). --set wins over that dict. #}
+   the apply. The nil selector flags make Prometheus scrape Run:ai monitors,
+   which do not carry this release's label. The chart default for
+   maximumStartupDurationSeconds is 0, and the CRD rejects that (minimum 60).
+   prometheus_crds_version pins both the CRDs and the operator chart.
+   res-k8s:gpu:runai:prometheus:values is extra chart values (storage,
+   Grafana). --set wins over that dict. #}
 {% set prom = runai.get('prometheus') or {} %}
 {% set prom_ns = prom.get('namespace', 'monitoring') %}
 {% set prom_release = prom.get('release', 'kube-prometheus-stack') %}
@@ -101,6 +103,7 @@ install_kube_prometheus_stack:
 {%- endif %}
     - set_values:
       - crds.enabled=false
+      - prometheus.prometheusSpec.maximumStartupDurationSeconds=600
       - prometheus.prometheusSpec.serviceMonitorSelectorNilUsesHelmValues=false
       - prometheus.prometheusSpec.podMonitorSelectorNilUsesHelmValues=false
       - prometheus.prometheusSpec.probeSelectorNilUsesHelmValues=false
