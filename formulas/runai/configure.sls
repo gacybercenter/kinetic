@@ -57,6 +57,25 @@ ensure_runai_repo:
     - username: "$oauthtoken"
     - password_pillar: res-k8s:gpu:runai:ngc_api_key
 
+{# kube-prometheus-stack ships the operator CRDs. Helm v3 installs them on
+   the first release and never upgrades them, and a client-side apply fails
+   because the CRDs exceed the last-applied-configuration annotation limit.
+   Server-side apply is the README's path. res-k8s:gpu:runai:prometheus_crds_version
+   pins the chart version whose CRDs match the operator. #}
+{% set prom_crds_version = (runai.get('prometheus_crds_version') or '') | trim %}
+{% set prom_crds_chart = 'kube-prometheus-stack' ~ (' --version ' ~ prom_crds_version if prom_crds_version else '') %}
+
+ensure_prometheus_repo:
+  k8s_helm.helm_repo_present:
+    - repo_name: prometheus-community
+    - repo_url: https://prometheus-community.github.io/helm-charts
+
+install_prometheus_crds:
+  cmd.run:
+    - name: helm show crds prometheus-community/{{ prom_crds_chart }} | kubectl apply --server-side --force-conflicts -f -
+    - require:
+      - k8s_helm: ensure_prometheus_repo
+
 ensure_runai_namespace:
   k8s.namespace_present:
     - namespace: {{ runai_ns }}
@@ -166,6 +185,7 @@ install_runai_backend:
     - wait_interval: 15
     - require:
       - k8s_helm: ensure_runai_repo
+      - cmd: install_prometheus_crds
       - k8s: ensure_runai_namespace
       - k8s: ensure_runai_pull_secret
       - k8s: ensure_runai_ca_secret
@@ -249,6 +269,7 @@ install_runai_cluster:
     - wait_interval: 15
     - require:
       - k8s_helm: ensure_runai_repo
+      - cmd: install_prometheus_crds
       - k8s: ensure_runai_namespace
       - k8s: ensure_runai_pull_secret
       - k8s: ensure_runai_ca_secret
