@@ -64,9 +64,9 @@ res-k8s:
             retry: 600
             expire: 604800
             negativeTtl: 86400
-      - name: runai-int-gacyberrange-org
+      - name: runai-int-rsc-gacyberrange-org
         spec:
-          zoneName: runai.int.gacyberrange.org
+          zoneName: runai.int.rsc.gacyberrange.org
           clusterRef: production-dns
           bind9InstancesFrom:
             - selector:
@@ -76,10 +76,10 @@ res-k8s:
           recordsFrom:
             - selector:
                 matchLabels:
-                  zone: runai.int.gacyberrange.org
+                  zone: runai.int.rsc.gacyberrange.org
           soaRecord:
-            primaryNs: ns1.runai.int.gacyberrange.org.
-            adminEmail: admin.runai.int.gacyberrange.org.
+            primaryNs: ns1.runai.int.rsc.gacyberrange.org.
+            adminEmail: admin.runai.int.rsc.gacyberrange.org.
             serial: 2026120303
             refresh: 3600
             retry: 600
