@@ -51,13 +51,19 @@ include:
 {% set connect_values = '/var/cache/kinetic/runai-cluster-connect.yaml' %}
 {# HTTPRoutes are not chart resources. The control-plane chart can create
    Ingress or HTTPRoute objects, and both fight the Traefik Gateway this
-   cluster already has. Salt owns the routes from res-k8s:gpu:runai:gateway.
-   TLS terminates on the Gateway listener (websecure on traefik-internal),
-   so the route has no TLS block. Backend names and ports are the Services
-   the chart creates. A route is skipped when service or port is missing.
-   gateway_name / httproutes on gpu:runai are the old location. #}
+   cluster already has. Salt owns the routes from res-k8s:gpu:runai:gateway
+   unless the chart is told to own them
+   (values.controlPlane.global.gatewayAPI.enabled, which is
+   res-k8s:gpu:runai:values:controlPlane). TLS terminates on the Gateway
+   listener (websecure on traefik-internal), so the route has no TLS block.
+   Backend names and ports are the Services the chart creates. A route is
+   skipped when service or port is missing. gateway_name / httproutes on
+   gpu:runai are the old location. #}
 {% set runai_gw = runai.get('gateway') or {} %}
-{% set routes = runai_gw.get('routes') or runai_gw.get('httproutes') or runai.get('httproutes') or [] %}
+{% set gw_api = ((cp_values or {}).get('global') or {}).get('gatewayAPI') or salt['pillar.get']('res-k8s:gpu:values:controlPlane:global:gatewayAPI') or {} %}
+{% set gw_api_enabled = gw_api.get('enabled') if gw_api is mapping else gw_api %}
+{% set chart_owns_routes = gw_api_enabled == True or (gw_api_enabled | string | lower) in ['true', 'yes', '1'] %}
+{% set routes = [] if chart_owns_routes else (runai_gw.get('routes') or runai_gw.get('httproutes') or runai.get('httproutes') or []) %}
 {% set route_gateway = runai_gw.get('name', runai.get('gateway_name', 'traefik-internal')) %}
 {% set route_gateway_ns = runai_gw.get('namespace', runai.get('gateway_namespace', 'ingress')) %}
 {% set route_section = runai_gw.get('section', runai.get('gateway_section', 'websecure')) %}
