@@ -57,24 +57,61 @@ ensure_runai_repo:
     - username: "$oauthtoken"
     - password_pillar: res-k8s:gpu:runai:ngc_api_key
 
-{# kube-prometheus-stack ships the operator CRDs. Helm v3 installs them on
-   the first release and never upgrades them, and a client-side apply fails
-   because the CRDs exceed the last-applied-configuration annotation limit.
-   Server-side apply is the README's path. res-k8s:gpu:runai:prometheus_crds_version
-   pins the chart version whose CRDs match the operator. #}
-{% set prom_crds_version = (runai.get('prometheus_crds_version') or '') | trim %}
+{# kube-prometheus-stack ships the operator and its CRDs. Helm v3 installs
+   CRDs on the first release and never upgrades them, and a client-side apply
+   fails because the CRDs exceed the last-applied-configuration annotation
+   limit. Server-side apply is the README's path, then the release installs
+   the operator. crds.enabled stays false so the release does not fight that
+   apply. The nil selector flags make Prometheus scrape Run:ai monitors,
+   which do not carry this release's label. prometheus_crds_version pins both
+   the CRDs and the operator chart. res-k8s:gpu:runai:prometheus:values is
+   extra chart values (storage, Grafana). --set wins over that dict. #}
+{% set prom = runai.get('prometheus') or {} %}
+{% set prom_ns = prom.get('namespace', 'monitoring') %}
+{% set prom_release = prom.get('release', 'kube-prometheus-stack') %}
+{% set prom_crds_version = (prom.get('version') or runai.get('prometheus_crds_version') or '') | trim %}
 {% set prom_crds_chart = 'kube-prometheus-stack' ~ (' --version ' ~ prom_crds_version if prom_crds_version else '') %}
+{% set prom_values = prom.get('values') or {} %}
 
 ensure_prometheus_repo:
   k8s_helm.helm_repo_present:
     - repo_name: prometheus-community
     - repo_url: https://prometheus-community.github.io/helm-charts
 
+ensure_prometheus_namespace:
+  k8s.namespace_present:
+    - namespace: {{ prom_ns }}
+
 install_prometheus_crds:
   cmd.run:
     - name: helm show crds prometheus-community/{{ prom_crds_chart }} | kubectl apply --server-side --force-conflicts -f -
     - require:
       - k8s_helm: ensure_prometheus_repo
+
+install_kube_prometheus_stack:
+  k8s_helm.helm_release_present:
+    - release_name: {{ prom_release }}
+    - chart_name: prometheus-community/kube-prometheus-stack
+    - namespace: {{ prom_ns }}
+{%- if prom_values %}
+    - values_dict: {{ prom_values | tojson }}
+{%- endif %}
+{%- if prom_crds_version %}
+    - version: {{ prom_crds_version | yaml_dquote }}
+{%- endif %}
+    - set_values:
+      - crds.enabled=false
+      - prometheus.prometheusSpec.serviceMonitorSelectorNilUsesHelmValues=false
+      - prometheus.prometheusSpec.podMonitorSelectorNilUsesHelmValues=false
+      - prometheus.prometheusSpec.probeSelectorNilUsesHelmValues=false
+      - prometheus.prometheusSpec.ruleSelectorNilUsesHelmValues=false
+    - wait: true
+    - wait_timeout: 900
+    - wait_interval: 15
+    - require:
+      - k8s_helm: ensure_prometheus_repo
+      - k8s: ensure_prometheus_namespace
+      - cmd: install_prometheus_crds
 
 ensure_runai_namespace:
   k8s.namespace_present:
@@ -185,7 +222,7 @@ install_runai_backend:
     - wait_interval: 15
     - require:
       - k8s_helm: ensure_runai_repo
-      - cmd: install_prometheus_crds
+      - k8s_helm: install_kube_prometheus_stack
       - k8s: ensure_runai_namespace
       - k8s: ensure_runai_pull_secret
       - k8s: ensure_runai_ca_secret
@@ -269,7 +306,7 @@ install_runai_cluster:
     - wait_interval: 15
     - require:
       - k8s_helm: ensure_runai_repo
-      - cmd: install_prometheus_crds
+      - k8s_helm: install_kube_prometheus_stack
       - k8s: ensure_runai_namespace
       - k8s: ensure_runai_pull_secret
       - k8s: ensure_runai_ca_secret
