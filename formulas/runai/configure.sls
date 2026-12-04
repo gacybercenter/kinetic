@@ -156,6 +156,11 @@ ensure_runai_namespace:
    the trust-manager ConfigMap already copied into this namespace. #}
 {% set ca_cm = ((pillar.get('res-k8s') or {}).get('rsc-cert-ca') or {}).get('name', 'rsc-cert-ca') %}
 {% set runai_ca = salt['kinetic_k8s.get_configmap_value'](runai_ns, ca_cm, 'ca.crt', '') %}
+{# Requisite module has to match the rendered state. A missing CA or NGC
+   key is test.fail_without_changes, not a k8s state. #}
+{% set ca_req = 'k8s' if (runai_ca | trim) else 'test' %}
+{% set pull_req = 'k8s' if ngc_key else 'test' %}
+{% set register_req = 'runai' if (runai_api.get('client_id') and runai_api.get('client_secret') and runai_url and connect_version) else 'test' %}
 {% if not (runai_ca | trim) %}
 ensure_runai_ca_secret:
   test.fail_without_changes:
@@ -318,8 +323,8 @@ install_runai_backend:
       - k8s_helm: ensure_runai_repo
       - k8s_helm: install_kube_prometheus_stack
       - k8s: ensure_runai_namespace
-      - k8s: ensure_runai_pull_secret
-      - k8s: ensure_runai_ca_secret
+      - {{ pull_req }}: ensure_runai_pull_secret
+      - {{ ca_req }}: ensure_runai_ca_secret
 {%- for route in routes %}
 {%- set req_name = route.get('name') %}
 {%- if req_name and route.get('service') and route.get('port') and route.get('hostnames') %}
@@ -410,9 +415,9 @@ install_runai_cluster:
       - k8s_helm: ensure_runai_repo
       - k8s_helm: install_kube_prometheus_stack
       - k8s: ensure_runai_namespace
-      - k8s: ensure_runai_pull_secret
-      - k8s: ensure_runai_ca_secret
-      - runai: register_runai_cluster
+      - {{ pull_req }}: ensure_runai_pull_secret
+      - {{ ca_req }}: ensure_runai_ca_secret
+      - {{ register_req }}: register_runai_cluster
 {% endif %}
 
 {# Run:ai's embedded Keycloak brokers into realm rsc as this client.
