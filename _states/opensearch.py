@@ -297,20 +297,24 @@ def _freshness_monitor_actions(cfg):
     """
     Build trigger actions from pillar opensearch_alerting:freshness_monitor.
 
-    Default destination type is email. Empty actions if pillar has no To: and
-    no destination id (kinetic-pillar can fill these later).
+    Implements: 800-171 3.3.4
+    A non-empty actions list is used as-is. An empty actions list does not
+    block email.to. A destination id and at least one recipient are required
+    before an action is attached.
     """
     if not isinstance(cfg, dict):
         return []
-    if "actions" in cfg:
-        return cfg.get("actions") or []
+    explicit = cfg.get("actions") or []
+    if explicit:
+        return explicit
 
+    email = cfg.get("email") if isinstance(cfg.get("email"), dict) else {}
     dest = cfg.get("destination") or {}
     if not isinstance(dest, dict):
         dest = {}
-    dest_type = dest.get("type") or "email"
+    dest_type = dest.get("type") or cfg.get("destination_type") or "email"
     dest_id = dest.get("id") or dest.get("destination_id") or cfg.get("destination_id")
-    to_list = dest.get("to") or dest.get("recipients") or cfg.get("to") or []
+    to_list = dest.get("to") or dest.get("recipients") or cfg.get("to") or email.get("to") or []
     if isinstance(to_list, str):
         to_list = [to_list]
     # Empty actions is OK if pillar has no To: yet (and no destination id).
@@ -370,6 +374,27 @@ def monitor_present(
 
     try:
         cfg = __salt__["pillar.get"]("opensearch_alerting:freshness_monitor", {}) or {}
+        email = cfg.get("email") if isinstance(cfg.get("email"), dict) else {}
+        to_list = email.get("to") or []
+        if isinstance(to_list, str):
+            to_list = [to_list]
+        dest = cfg.get("destination") if isinstance(cfg.get("destination"), dict) else {}
+        if to_list and not (dest.get("id") or dest.get("destination_id") or cfg.get("destination_id")):
+            ensured = __salt__["kinetic-os.ensure_email_destination"](
+                name="isso-freshness",
+                recipients=to_list,
+                email_account_id=email.get("account_id") or "",
+                admin_user=admin_user,
+                admin_password=admin_password,
+                host=host,
+            )
+            if ensured.get("destination_id"):
+                cfg = dict(cfg)
+                merged = dict(dest)
+                merged["id"] = ensured["destination_id"]
+                merged["to"] = to_list
+                merged["type"] = "email"
+                cfg["destination"] = merged
         body = copy.deepcopy(_KEYCLOAK_FRESHNESS_MONITOR)
         body["name"] = monitor_name
         body["enabled"] = cfg.get("enabled", True)

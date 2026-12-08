@@ -15,8 +15,14 @@
 {% set type = opts.id.split('-')[0] %}
 {% set role = salt['pillar.get']('hosts:'+type+':role', type) %}
 
+# Implements: 800-171 3.14.2 3.14.4 3.14.5 3.7.4 3.11.2 3.14.6 3.4.8 3.4.9
+# Each formula no-ops unless its pillar block is enabled. dry_run defaults true.
 include:
   - /formulas/common/auditd/configure
+  - /formulas/common/malware/clamav
+  - /formulas/common/vulnscan/debsecan
+  - /formulas/common/ids/suricata
+  - /formulas/common/execution-policy/init
 
 initial_module_sync:
   saltutil.sync_all:

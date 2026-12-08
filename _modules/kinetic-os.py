@@ -578,3 +578,73 @@ def ensure_monitor(
             "updated": False,
             "message": f"Failed to ensure monitor {monitor_name}: {str(e)[:150]}...",
         }
+
+
+def ensure_email_destination(
+    name="isso-freshness",
+    recipients=None,
+    email_account_id="",
+    admin_user="admin",
+    admin_password=None,
+    host="https://api.logger.services.gacyberrange.org:443",
+):
+    """
+    Ensure an Alerting email destination for 3.3.4.
+
+    No destination is created until pillar sets email.account_id (the
+    OpenSearch SMTP account). Search uses POST .../destinations/_search.
+    """
+    recipients = [r for r in (recipients or []) if r]
+    if not recipients or not email_account_id:
+        return {
+            "success": True,
+            "destination_id": None,
+            "message": "email.account_id is unset; To is recorded and no destination is created",
+        }
+    try:
+        admin_user, admin_password = _os_admin_auth(admin_user, admin_password)
+        auth = HTTPBasicAuth(admin_user, admin_password)
+        search = requests.post(
+            f"{host}/_plugins/_alerting/destinations/_search",
+            auth=auth,
+            json={"query": {"match": {"destination.name": name}}, "size": 20},
+            verify=False,
+        )
+        search.raise_for_status()
+        hits = ((search.json().get("hits") or {}).get("hits")) or []
+        for hit in hits:
+            dest = hit.get("_source") or {}
+            if dest.get("name") == name or (dest.get("destination") or {}).get("name") == name:
+                return {
+                    "success": True,
+                    "destination_id": hit.get("_id"),
+                    "message": f"Destination {name} already exists",
+                }
+        body = {
+            "name": name,
+            "type": "email",
+            "email": {
+                "email_account_id": email_account_id,
+                "recipients": [{"type": "email", "email": addr} for addr in recipients],
+            },
+        }
+        created = requests.post(
+            f"{host}/_plugins/_alerting/destinations",
+            auth=auth,
+            json=body,
+            verify=False,
+        )
+        created.raise_for_status()
+        payload = created.json()
+        dest_id = payload.get("_id") or payload.get("id")
+        return {
+            "success": True,
+            "destination_id": dest_id,
+            "message": f"Destination {name} created",
+        }
+    except Exception as e:
+        return {
+            "success": False,
+            "destination_id": None,
+            "message": f"Failed to ensure destination {name}: {str(e)[:150]}...",
+        }

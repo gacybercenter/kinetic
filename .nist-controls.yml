@@ -1,0 +1,52 @@
+# NIST SP 800-171 Rev 2 control implementations in this repo.
+# Consumed read-only by nist-gcr's refresh_from_upstream CI guard. Do not delete/rename.
+schema: nist-controls/v1
+repo: kinetic
+standard: "800-171r2"
+controls:
+  "3.3.4":
+    files:
+      - _states/opensearch.py
+      - _modules/kinetic-os.py
+    note: "Freshness monitor attaches email.to once an OpenSearch email account id exists"
+    status: implemented
+  "3.14.2":
+    files:
+      - formulas/common/malware/clamav.sls
+    note: "ClamAV packages and scan helper; dry_run default"
+    status: implemented
+  "3.14.4":
+    files:
+      - formulas/common/malware/clamav.sls
+    note: "clamav-freshclam keeps signatures current"
+    status: implemented
+  "3.14.5":
+    files:
+      - formulas/common/malware/clamav.sls
+    note: "clamd plus a daily clamscan schedule"
+    status: implemented
+  "3.7.4":
+    files:
+      - formulas/common/malware/clamav.sls
+    note: "gcr-scan-media runs clamscan before diagnostic media is used"
+    status: implemented
+  "3.11.2":
+    files:
+      - formulas/common/vulnscan/debsecan.sls
+    note: "Weekly debsecan report of CVEs in installed packages; dry_run default"
+    status: implemented
+  "3.14.6":
+    files:
+      - formulas/common/ids/suricata.sls
+    note: "Suricata IDS to syslog; dry_run default; not the 3.14.7 login monitor"
+    status: implemented
+  "3.4.8":
+    files:
+      - formulas/common/execution-policy/init.sls
+    note: "Deny-by-exception package policy and Salt snapshot"
+    status: implemented
+  "3.4.9":
+    files:
+      - formulas/common/execution-policy/init.sls
+    note: "Weekly diff of installed packages against the Salt snapshot"
+    status: implemented
