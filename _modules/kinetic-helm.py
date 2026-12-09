@@ -15,6 +15,11 @@ import salt.utils.decorators as decorators
 __virtualname__ = "kinetic-helm"
 
 
+def _plain(value):
+    """PyYAML safe_dump cannot represent Salt's OrderedDict."""
+    return json.loads(json.dumps(value))
+
+
 @decorators.memoize
 def __virtual__():
     """
@@ -357,7 +362,7 @@ def helm_release_present(
                 with tempfile.NamedTemporaryFile(
                     mode="w", delete=False, suffix=".yaml"
                 ) as f:
-                    yaml.safe_dump(values_dict, f, default_flow_style=False)
+                    yaml.safe_dump(_plain(values_dict), f, default_flow_style=False)
                     f.flush()
                     values_file = f.name
                     values_file_path = values_file
