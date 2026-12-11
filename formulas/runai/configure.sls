@@ -388,6 +388,8 @@ install_runai_cluster:
   test.fail_without_changes:
     - name: {{ cluster_release }}
     - comment: "res-k8s:gpu:runai:values:cluster is missing. That dict is passed to helm as the cluster chart values."
+    - require:
+      - test: knative_ready
 {% else %}
 install_runai_cluster:
   k8s_helm.helm_release_present:
@@ -418,6 +420,7 @@ install_runai_cluster:
       - {{ pull_req }}: ensure_runai_pull_secret
       - {{ ca_req }}: ensure_runai_ca_secret
       - {{ register_req }}: register_runai_cluster
+      - test: knative_ready
 {% endif %}
 
 {# Run:ai's embedded Keycloak brokers into realm rsc as this client.

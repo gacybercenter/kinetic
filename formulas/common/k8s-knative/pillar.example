@@ -1,0 +1,38 @@
+# formulas/common/k8s-knative reads res-k8s:knative.
+# Run:ai 2.26 supports Serving 1.19-1.21. version and
+# net_gateway_api_version outside that window fail the state.
+# Do not install Kourier or HAProxy. HTTPRoutes land on the Gateway below.
+#
+# domain is the wildcard base, not '*.runai...'. *.runai.int.rsc.gacyberrange.org
+# already matches <service>-<namespace>.runai.int.rsc.gacyberrange.org.
+# That record must resolve to the traefik-internal Gateway address.
+# A second wildcard is not required.
+#
+# Do not set issuer. The websecure listener already presents the cert signed
+# for this wildcard. issuer mints a second secret and appends it to the
+# listener, for a domain the existing cert does not cover.
+#
+# Omitted keys and their defaults:
+#   version: knative-v1.21.3
+#   net_gateway_api_version: knative-v1.21.1
+#   namespace: knative-serving
+#   access: external          # cluster-local skips the cert and the TLS patch
+#   external_scheme: https    # http when access is cluster-local
+#   issuer:                   # unset. set only to mint a cert
+#   issuer_kind: ClusterIssuer
+#   tls_secret: runai-cluster-inference-tls-secret
+#   metrics_endpoint: http://prometheus-operated.runai.svc.cluster.local:9090/api/v1/otlp/v1/metrics
+#   gateway.class: traefik
+#   gateway.name: traefik-internal
+#   gateway.namespace: ingress
+#   gateway.service: traefik-external
+#   gateway.section: websecure
+#
+# Do not set domain_template in a Jinja pillar. Salt renders the braces.
+# Defaults are {{.Name}}-{{.Namespace}}.{{.Domain}} (external) and
+# {{.Name}}.{{.Namespace}}.{{.Domain}} (cluster-local).
+# queue_sidecar_image is air-gap only. The default image is on gcr.io.
+
+res-k8s:
+  knative:
+    domain: runai.int.rsc.gacyberrange.org
