@@ -69,8 +69,9 @@ def _request_via_k8s_proxy(method, addr, path, headers=None, payload=None, form_
     required.
 
     addr format: k8s://<namespace>/<service>:<port>
-    path is the full Keycloak API path (e.g. "admin/realms/myrealm" or
-    "realms/master/protocol/openid-connect/token"), without a leading slash.
+    or k8s://<namespace>/<http|https>:<service>:<port> when the service
+    proxy scheme is not https. path is the full Keycloak API path
+    (e.g. "admin/realms/myrealm"), without a leading slash.
 
     Supports both JSON payloads (payload=dict) and form-encoded payloads
     (form_data=dict, used by the OpenID Connect token endpoint).
@@ -81,21 +82,33 @@ def _request_via_k8s_proxy(method, addr, path, headers=None, payload=None, form_
     """
     _load_k8s_config()
 
-    # Parse k8s://<namespace>/<service>:<port>
+    # k8s://<namespace>/<service>:<port> is https, except 80 and 8080,
+    # which are the chart's plain HTTP ports. An explicit http: or https:
+    # prefix wins either way.
     stripped = addr[len("k8s://"):]
     svc_namespace, service_port = stripped.split("/", 1)
+    if service_port.startswith("http:") or service_port.startswith("https:"):
+        service_spec = service_port
+    else:
+        port = service_port.rsplit(":", 1)[-1]
+        scheme = "http" if port in ("80", "8080") else "https"
+        service_spec = f"{scheme}:{service_port}"
 
     api_client = client.ApiClient()
     proxy_path = (
         f"/api/v1/namespaces/{svc_namespace}/services/"
-        f"https:{service_port}/proxy/{path}"
+        f"{service_spec}/proxy/{path}"
     )
 
     header_params = {"Accept": "application/json"}
     body = None
+    post_params = None
+    # kubernetes 31 drops `body` for application/x-www-form-urlencoded and
+    # only sends post_params. Passing the encoded body there makes Keycloak
+    # report Missing form parameter: grant_type.
     if form_data is not None:
         header_params["Content-Type"] = "application/x-www-form-urlencoded"
-        body = urlencode(form_data)
+        post_params = list(form_data.items())
     elif payload is not None:
         header_params["Content-Type"] = "application/json"
         body = payload
@@ -109,6 +122,7 @@ def _request_via_k8s_proxy(method, addr, path, headers=None, payload=None, form_
             method.upper(),
             header_params=header_params,
             body=body,
+            post_params=post_params,
             auth_settings=["BearerToken"],
             _preload_content=False,
             _return_http_data_only=True,
@@ -189,32 +203,50 @@ def _http_error(action, status_code, body):
     }
 
 
-def _get_admin_credentials(namespace, secret_name):
-    """
-    Read Keycloak admin username/password from a Kubernetes Secret.
-
-    Args:
-        namespace (str): Namespace of the Secret.
-        secret_name (str): Name of the Secret (keys: username, password).
-
-    Returns:
-        tuple: (username, password), or (None, None) if the Secret or the
-            expected keys are not found.
-    """
+def _secret_value(namespace, secret_name, key):
+    """Return one decoded Secret key, or None if the Secret or key is missing."""
+    _load_k8s_config()
+    core_api = client.CoreV1Api()
     try:
-        _load_k8s_config()
-        core_api = client.CoreV1Api()
         secret = core_api.read_namespaced_secret(secret_name, namespace)
-        data = secret.data or {}
-        username = base64.b64decode(data["username"]).decode("utf-8")
-        password = base64.b64decode(data["password"]).decode("utf-8")
-        return username, password
     except ApiException as e:
         if e.status == 404:
-            return None, None
+            log.error("Keycloak admin secret %s/%s not found", namespace, secret_name)
+            return None
         raise
-    except KeyError:
-        return None, None
+    raw = (secret.data or {}).get(key)
+    if raw is None:
+        log.error(
+            "Keycloak admin secret %s/%s has no key %s", namespace, secret_name, key
+        )
+        return None
+    # A YAML block scalar leaves a trailing newline in the Secret.
+    # Keycloak then reports invalid_grant for an otherwise good password.
+    return base64.b64decode(raw).decode("utf-8").strip()
+
+
+def _get_admin_credentials(
+    namespace,
+    secret_name,
+    username_secret=None,
+    password_secret=None,
+    username_key="username",
+    password_key="password",
+):
+    """
+    Read Keycloak admin username/password from Kubernetes Secrets.
+
+    The platform secret has both keys. The Run:ai chart splits them:
+    KEYCLOAK_ADMIN on runai-backend-keycloakx, KEYCLOAK_ADMIN_PASSWORD on
+    runai-backend-gen-keycloakx.
+    """
+    username = _secret_value(
+        namespace, username_secret or secret_name, username_key
+    )
+    password = _secret_value(
+        namespace, password_secret or secret_name, password_key
+    )
+    return username, password
 
 
 def get_admin_token(
@@ -227,6 +259,11 @@ def get_admin_token(
     namespace="keycloak",
     secret_name="keycloak-admin",
     verify=False,
+    api_prefix="",
+    username_secret=None,
+    password_secret=None,
+    username_key="username",
+    password_key="password",
 ):
     """
     Obtain a Keycloak admin access token from the OpenID Connect token
@@ -258,6 +295,8 @@ def get_admin_token(
         secret_name (str): Name of the admin credentials Secret
             (default: keycloak-admin)
         verify (bool): Verify TLS certificates (default: False)
+        api_prefix (str): Path prefix for Keycloak installs that still serve
+            the API under /auth. Empty for the current Keycloak.
 
     Returns:
         str: The access token, or None if it could not be obtained.
@@ -271,7 +310,14 @@ def get_admin_token(
             }
         else:
             if not (username and password):
-                username, password = _get_admin_credentials(namespace, secret_name)
+                username, password = _get_admin_credentials(
+                    namespace,
+                    secret_name,
+                    username_secret=username_secret,
+                    password_secret=password_secret,
+                    username_key=username_key,
+                    password_key=password_key,
+                )
             if not (username and password):
                 log.error(
                     "Unable to obtain Keycloak admin credentials from secret %s/%s",
@@ -288,7 +334,9 @@ def get_admin_token(
         status_code, body = _request(
             "POST",
             keycloak_addr,
-            f"realms/{realm}/protocol/openid-connect/token",
+            _api_path(
+                api_prefix, f"realms/{realm}/protocol/openid-connect/token"
+            ),
             form_data=form_data,
             verify=verify,
         )
@@ -296,13 +344,30 @@ def get_admin_token(
             return body.get("access_token")
 
         log.error(
-            "Failed to obtain Keycloak admin token (HTTP %s): %s", status_code, body
+            "Failed to obtain Keycloak admin token for user %s in realm %s "
+            "from secret %s/%s key %s (HTTP %s): %s",
+            form_data.get("username") or form_data.get("client_id"),
+            realm,
+            namespace,
+            username_secret or secret_name,
+            username_key,
+            status_code,
+            body,
         )
         return None
 
     except Exception as e:
         log.error("Failed to obtain Keycloak admin token: %s", e)
         return None
+
+
+def _api_path(api_prefix, path):
+    """Prepend a Keycloak context path such as auth, without double slashes."""
+    prefix = (api_prefix or "").strip("/")
+    path = path.lstrip("/")
+    if prefix:
+        return f"{prefix}/{path}"
+    return path
 
 
 def _auth_headers(token):
@@ -321,6 +386,11 @@ def _resolve_token(
     namespace,
     secret_name,
     verify,
+    api_prefix="",
+    username_secret=None,
+    password_secret=None,
+    username_key="username",
+    password_key="password",
 ):
     """Return the provided token, or obtain one via get_admin_token."""
     if token:
@@ -335,6 +405,11 @@ def _resolve_token(
         namespace=namespace,
         secret_name=secret_name,
         verify=verify,
+        api_prefix=api_prefix,
+        username_secret=username_secret,
+        password_secret=password_secret,
+        username_key=username_key,
+        password_key=password_key,
     )
 
 
@@ -1729,6 +1804,445 @@ def client_default_scope_present(
             "success": False,
             "updated": False,
             "message": f"Failed to ensure default client scope {scope_name} on client {client_id}: {str(e)[:150]}",
+        }
+
+
+def protocol_mapper_present(
+    realm,
+    client_id,
+    name,
+    protocol="openid-connect",
+    protocol_mapper="oidc-group-membership-mapper",
+    config=None,
+    consent_required=False,
+    keycloak_addr=DEFAULT_KEYCLOAK_ADDR,
+    token=None,
+    realm_username=None,
+    realm_password=None,
+    admin_client_id="admin-cli",
+    admin_client_secret=None,
+    namespace="keycloak",
+    secret_name="keycloak-admin",
+    verify=False,
+):
+    """
+    Ensure a protocol mapper exists on a client.
+
+    GET/POST/PUT admin/realms/{realm}/clients/{id}/protocol-mappers/models.
+    Matched by mapper name. Config values are compared as strings, which is
+    how Keycloak stores them.
+
+    The default mapper is oidc-group-membership-mapper. full.path is false so
+    the claim is the group name (admins), not /admins. The claim is on the
+    ID token, access token, and userinfo.
+    """
+    try:
+        resolved_token = _resolve_token(
+            token, keycloak_addr, "master", realm_username, realm_password,
+            admin_client_id, admin_client_secret, namespace, secret_name, verify,
+        )
+        if not resolved_token:
+            return {
+                "success": False,
+                "updated": False,
+                "message": "Failed to obtain Keycloak admin access token",
+            }
+        headers = _auth_headers(resolved_token)
+
+        status_code, body = _request(
+            "GET", keycloak_addr, f"admin/realms/{realm}/clients?clientId={client_id}",
+            headers=headers, verify=verify,
+        )
+        if status_code != 200 or not isinstance(body, list) or not body:
+            return _http_error(f"Looking up client {client_id}", status_code, body)
+        internal_id = body[0].get("id")
+        if not internal_id:
+            return {
+                "success": False,
+                "updated": False,
+                "message": f"Client {client_id} in realm {realm} has no id",
+            }
+
+        desired_config = {}
+        for key, value in (config or {}).items():
+            if isinstance(value, bool):
+                desired_config[key] = "true" if value else "false"
+            elif value is None:
+                continue
+            else:
+                desired_config[key] = str(value)
+        desired = {
+            "name": name,
+            "protocol": protocol,
+            "protocolMapper": protocol_mapper,
+            "consentRequired": consent_required,
+            "config": desired_config,
+        }
+
+        path = f"admin/realms/{realm}/clients/{internal_id}/protocol-mappers/models"
+        status_code, body = _request(
+            "GET", keycloak_addr, path, headers=headers, verify=verify,
+        )
+        if status_code != 200 or not isinstance(body, list):
+            return _http_error(
+                f"Listing protocol mappers for client {client_id}", status_code, body
+            )
+        existing = next((item for item in body if item.get("name") == name), None)
+
+        if existing is None:
+            status_code, body = _request(
+                "POST", keycloak_addr, path,
+                headers=headers, payload=desired, verify=verify,
+            )
+            if status_code in (201, 204):
+                return {
+                    "success": True,
+                    "updated": True,
+                    "message": f"Protocol mapper {name} created on client {client_id}",
+                }
+            return _http_error(f"Creating protocol mapper {name}", status_code, body)
+
+        current = existing.get("config") or {}
+        matches = (
+            existing.get("protocol") == protocol
+            and existing.get("protocolMapper") == protocol_mapper
+            and bool(existing.get("consentRequired")) == bool(consent_required)
+            and all(str(current.get(key)) == value for key, value in desired_config.items())
+        )
+        if matches:
+            return {
+                "success": True,
+                "updated": False,
+                "message": f"Protocol mapper {name} on client {client_id} already matches",
+            }
+
+        payload = {**existing, **desired}
+        payload["config"] = {**current, **desired_config}
+        status_code, body = _request(
+            "PUT", keycloak_addr, f"{path}/{existing.get('id')}",
+            headers=headers, payload=payload, verify=verify,
+        )
+        if status_code == 204:
+            return {
+                "success": True,
+                "updated": True,
+                "message": f"Protocol mapper {name} updated on client {client_id}",
+            }
+        return _http_error(f"Updating protocol mapper {name}", status_code, body)
+    except Exception as e:
+        return {
+            "success": False,
+            "updated": False,
+            "message": f"Failed to ensure protocol mapper {name}: {str(e)[:150]}",
+        }
+
+
+def _redact_secret(body, secret):
+    """Keep a client secret out of a returned error."""
+    if not secret or body is None:
+        return body
+    if isinstance(body, dict):
+        text = json.dumps(body)
+    else:
+        text = str(body)
+    return text.replace(secret, "***")
+
+
+def identity_provider_present(
+    realm,
+    alias,
+    provider_id="oidc",
+    display_name=None,
+    enabled=True,
+    trust_email=False,
+    store_token=False,
+    link_only=False,
+    first_broker_login_flow=None,
+    config=None,
+    spec=None,
+    keycloak_addr=DEFAULT_KEYCLOAK_ADDR,
+    token=None,
+    realm_username=None,
+    realm_password=None,
+    admin_client_id="admin-cli",
+    admin_client_secret=None,
+    namespace="keycloak",
+    secret_name="keycloak-admin",
+    verify=False,
+    api_prefix="",
+    username_secret=None,
+    password_secret=None,
+    username_key="username",
+    password_key="password",
+):
+    """
+    Ensure an identity provider exists in a realm.
+
+    Used for the Keycloak embedded in Run:ai, which brokers to realm rsc.
+    That install still serves the Admin API under /auth, so pass
+    api_prefix="auth".
+
+    Keycloak Admin REST API:
+        GET/POST admin/realms/{realm}/identity-provider/instances
+        GET/PUT admin/realms/{realm}/identity-provider/instances/{alias}
+
+    config values are sent as strings. clientSecret is set on create and on
+    an update, but a masked secret in the GET response is not treated as drift.
+    """
+    try:
+        resolved_token = _resolve_token(
+            token, keycloak_addr, "master", realm_username, realm_password,
+            admin_client_id, admin_client_secret, namespace, secret_name, verify,
+            api_prefix=api_prefix,
+            username_secret=username_secret,
+            password_secret=password_secret,
+            username_key=username_key,
+            password_key=password_key,
+        )
+        if not resolved_token:
+            return {
+                "success": False,
+                "updated": False,
+                "message": "Failed to obtain Keycloak admin access token",
+            }
+        headers = _auth_headers(resolved_token)
+        client_secret = (config or {}).get("clientSecret")
+        desired_config = {
+            str(key): "" if value is None else str(value)
+            for key, value in (config or {}).items()
+        }
+        desired = {
+            "alias": alias,
+            "providerId": provider_id,
+            "enabled": enabled,
+            "trustEmail": bool(trust_email),
+            "storeToken": bool(store_token),
+            "linkOnly": bool(link_only),
+            "config": desired_config,
+        }
+        if display_name is not None:
+            desired["displayName"] = display_name
+        if first_broker_login_flow is not None:
+            desired["firstBrokerLoginFlowAlias"] = first_broker_login_flow
+        if spec:
+            desired = {**desired, **spec}
+            if "config" in spec and isinstance(spec["config"], dict):
+                desired["config"] = {**desired_config, **spec["config"]}
+
+        path = _api_path(
+            api_prefix, f"admin/realms/{realm}/identity-provider/instances/{alias}"
+        )
+        status_code, body = _request(
+            "GET", keycloak_addr, path, headers=headers, verify=verify
+        )
+        if status_code == 404:
+            create_path = _api_path(
+                api_prefix, f"admin/realms/{realm}/identity-provider/instances"
+            )
+            status_code, body = _request(
+                "POST", keycloak_addr, create_path,
+                headers=headers, payload=desired, verify=verify,
+            )
+            if status_code in (201, 204):
+                return {
+                    "success": True,
+                    "updated": True,
+                    "message": f"Identity provider {alias} created in realm {realm}",
+                }
+            return {
+                "success": False,
+                "updated": False,
+                "message": (
+                    f"Creating identity provider {alias} failed with HTTP "
+                    f"{status_code}: {_redact_secret(body, client_secret)}"[:300]
+                ),
+            }
+        if status_code != 200 or not isinstance(body, dict):
+            return {
+                "success": False,
+                "updated": False,
+                "message": (
+                    f"Looking up identity provider {alias} failed with HTTP "
+                    f"{status_code}: {_redact_secret(body, client_secret)}"[:300]
+                ),
+            }
+
+        existing_config = body.get("config") or {}
+        stored_secret = existing_config.get("clientSecret")
+        secret_known = stored_secret not in (None, "", "**********")
+        comparable = {
+            key: value
+            for key, value in desired_config.items()
+            if key != "clientSecret" or secret_known
+        }
+        config_matches = all(
+            str(existing_config.get(key)) == str(value)
+            for key, value in comparable.items()
+        )
+        top_level = {
+            key: value
+            for key, value in desired.items()
+            if key not in ("config", "internalId")
+        }
+        top_matches = all(body.get(key) == value for key, value in top_level.items())
+        if config_matches and top_matches:
+            return {
+                "success": True,
+                "updated": False,
+                "message": (
+                    f"Identity provider {alias} already exists and matches "
+                    "desired state"
+                ),
+            }
+
+        payload = {**body, **desired}
+        payload["config"] = {**existing_config, **desired.get("config", {})}
+        status_code, body = _request(
+            "PUT", keycloak_addr, path,
+            headers=headers, payload=payload, verify=verify,
+        )
+        if status_code == 204:
+            return {
+                "success": True,
+                "updated": True,
+                "message": f"Identity provider {alias} updated in realm {realm}",
+            }
+        return {
+            "success": False,
+            "updated": False,
+            "message": (
+                f"Updating identity provider {alias} failed with HTTP "
+                f"{status_code}: {_redact_secret(body, client_secret)}"[:300]
+            ),
+        }
+    except Exception as e:
+        return {
+            "success": False,
+            "updated": False,
+            "message": f"Failed to ensure identity provider {alias}: {str(e)[:150]}",
+        }
+
+
+def identity_provider_mapper_present(
+    realm,
+    alias,
+    name,
+    identity_provider_mapper="oidc-user-attribute-idp-mapper",
+    config=None,
+    keycloak_addr=DEFAULT_KEYCLOAK_ADDR,
+    token=None,
+    realm_username=None,
+    realm_password=None,
+    admin_client_id="admin-cli",
+    admin_client_secret=None,
+    namespace="keycloak",
+    secret_name="keycloak-admin",
+    verify=False,
+    api_prefix="",
+    username_secret=None,
+    password_secret=None,
+    username_key="username",
+    password_key="password",
+):
+    """
+    Ensure a mapper exists on an identity provider.
+
+    GET/POST admin/realms/{realm}/identity-provider/instances/{alias}/mappers
+    PUT .../mappers/{id}. Matched by mapper name. Config values are strings.
+
+    oidc-user-attribute-idp-mapper copies a token claim onto a user attribute.
+    syncMode FORCE overwrites the attribute on every login.
+    """
+    try:
+        resolved_token = _resolve_token(
+            token, keycloak_addr, "master", realm_username, realm_password,
+            admin_client_id, admin_client_secret, namespace, secret_name, verify,
+            api_prefix=api_prefix,
+            username_secret=username_secret,
+            password_secret=password_secret,
+            username_key=username_key,
+            password_key=password_key,
+        )
+        if not resolved_token:
+            return {
+                "success": False,
+                "updated": False,
+                "message": "Failed to obtain Keycloak admin access token",
+            }
+        headers = _auth_headers(resolved_token)
+        desired_config = {}
+        for key, value in (config or {}).items():
+            if isinstance(value, bool):
+                desired_config[key] = "true" if value else "false"
+            elif value is None:
+                continue
+            else:
+                desired_config[key] = str(value)
+        desired = {
+            "name": name,
+            "identityProviderAlias": alias,
+            "identityProviderMapper": identity_provider_mapper,
+            "config": desired_config,
+        }
+
+        path = _api_path(
+            api_prefix,
+            f"admin/realms/{realm}/identity-provider/instances/{alias}/mappers",
+        )
+        status_code, body = _request(
+            "GET", keycloak_addr, path, headers=headers, verify=verify,
+        )
+        if status_code != 200 or not isinstance(body, list):
+            return _http_error(
+                f"Listing mappers for identity provider {alias}", status_code, body
+            )
+        existing = next((item for item in body if item.get("name") == name), None)
+
+        if existing is None:
+            status_code, body = _request(
+                "POST", keycloak_addr, path,
+                headers=headers, payload=desired, verify=verify,
+            )
+            if status_code in (201, 204):
+                return {
+                    "success": True,
+                    "updated": True,
+                    "message": f"Identity provider mapper {name} created on {alias}",
+                }
+            return _http_error(f"Creating identity provider mapper {name}", status_code, body)
+
+        current = existing.get("config") or {}
+        matches = (
+            existing.get("identityProviderMapper") == identity_provider_mapper
+            and existing.get("identityProviderAlias") in (None, alias)
+            and all(str(current.get(key)) == value for key, value in desired_config.items())
+        )
+        if matches:
+            return {
+                "success": True,
+                "updated": False,
+                "message": f"Identity provider mapper {name} on {alias} already matches",
+            }
+
+        mapper_id = existing.get("id")
+        payload = {**existing, **desired}
+        payload["config"] = {**current, **desired_config}
+        status_code, body = _request(
+            "PUT", keycloak_addr, f"{path}/{mapper_id}",
+            headers=headers, payload=payload, verify=verify,
+        )
+        if status_code == 204:
+            return {
+                "success": True,
+                "updated": True,
+                "message": f"Identity provider mapper {name} updated on {alias}",
+            }
+        return _http_error(f"Updating identity provider mapper {name}", status_code, body)
+    except Exception as e:
+        return {
+            "success": False,
+            "updated": False,
+            "message": f"Failed to ensure identity provider mapper {name}: {str(e)[:150]}",
         }
 
 

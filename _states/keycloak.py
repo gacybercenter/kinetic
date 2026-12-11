@@ -820,6 +820,273 @@ def client_default_scope_present(
     return ret
 
 
+def protocol_mapper_present(
+    name,
+    realm,
+    client_id,
+    protocol="openid-connect",
+    protocol_mapper="oidc-group-membership-mapper",
+    config=None,
+    consent_required=False,
+    keycloak_addr="k8s://keycloak/keycloak-service:8443",
+    token=None,
+    realm_username=None,
+    realm_password=None,
+    admin_client_id="admin-cli",
+    admin_client_secret=None,
+    namespace="keycloak",
+    secret_name="keycloak-admin",
+    verify=False,
+):
+    """
+    Ensure a protocol mapper exists on a client.
+
+    name
+        Mapper name. Also the state id.
+
+    client_id
+        Keycloak clientId the mapper is attached to.
+
+    protocol_mapper
+        Defaults to oidc-group-membership-mapper. With the default config the
+        token claim is ``groups`` and the value is the group name, not the
+        full path.
+
+    config
+        Mapper config. Booleans are stored as "true"/"false".
+
+    Example:
+    .. code-block:: yaml
+
+        runai_broker_groups:
+          keycloak.protocol_mapper_present:
+            - name: groups
+            - realm: rsc
+            - client_id: runai-broker
+    """
+    ret = _state_ret(name)
+    if config is None and protocol_mapper == "oidc-group-membership-mapper":
+        config = {
+            "claim.name": "groups",
+            "full.path": "false",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "userinfo.token.claim": "true",
+        }
+    try:
+        result = __salt__["kinetic_keycloak.protocol_mapper_present"](
+            realm=realm,
+            client_id=client_id,
+            name=name,
+            protocol=protocol,
+            protocol_mapper=protocol_mapper,
+            config=config,
+            consent_required=consent_required,
+            keycloak_addr=keycloak_addr,
+            token=token,
+            realm_username=realm_username,
+            realm_password=realm_password,
+            admin_client_id=admin_client_id,
+            admin_client_secret=admin_client_secret,
+            namespace=namespace,
+            secret_name=secret_name,
+            verify=verify,
+        )
+        ret["result"] = result.get("success", False)
+        ret["comment"] = result.get("message", "Unknown error")
+        ret["changes"] = {"updated": True} if result.get("updated", False) else {}
+    except Exception as e:
+        ret["result"] = False
+        ret["comment"] = f"Failed to ensure protocol mapper {name}: {str(e)[:100]}..."
+        ret["changes"] = {}
+    return ret
+
+
+def identity_provider_present(
+    name,
+    realm,
+    alias=None,
+    provider_id="oidc",
+    display_name=None,
+    enabled=True,
+    trust_email=False,
+    store_token=False,
+    link_only=False,
+    first_broker_login_flow=None,
+    config=None,
+    spec=None,
+    keycloak_addr="k8s://keycloak/keycloak-service:8443",
+    token=None,
+    realm_username=None,
+    realm_password=None,
+    admin_client_id="admin-cli",
+    admin_client_secret=None,
+    namespace="keycloak",
+    secret_name="keycloak-admin",
+    verify=False,
+    api_prefix="",
+    username_secret=None,
+    password_secret=None,
+    username_key="username",
+    password_key="password",
+):
+    """
+    Ensure an identity provider exists in a realm.
+
+    name
+        The name of the state. Used as the IdP alias if alias is not set.
+
+    realm
+        Realm that will broker to the upstream IdP.
+
+    alias
+        Identity provider alias (default: name). This is the broker id in
+        the redirect URI.
+
+    config
+        IdP config map. Keycloak stores these as strings. clientSecret is
+        applied but a masked GET value is not treated as drift.
+
+    api_prefix
+        Set to auth for a Keycloak that still serves /auth/admin.
+
+    Example:
+    .. code-block:: yaml
+
+        runai_rsc_idp:
+          keycloak.identity_provider_present:
+            - name: rsc-oidc
+            - realm: runai
+            - display_name: RSC Login
+            - api_prefix: auth
+            - config:
+                clientId: runai-broker
+                authorizationUrl: https://keycloak.example/realms/rsc/protocol/openid-connect/auth
+    """
+    ret = _state_ret(name)
+    if alias is None:
+        alias = name
+
+    try:
+        result = __salt__["kinetic_keycloak.identity_provider_present"](
+            realm=realm,
+            alias=alias,
+            provider_id=provider_id,
+            display_name=display_name,
+            enabled=enabled,
+            trust_email=trust_email,
+            store_token=store_token,
+            link_only=link_only,
+            first_broker_login_flow=first_broker_login_flow,
+            config=config,
+            spec=spec,
+            keycloak_addr=keycloak_addr,
+            token=token,
+            realm_username=realm_username,
+            realm_password=realm_password,
+            admin_client_id=admin_client_id,
+            admin_client_secret=admin_client_secret,
+            namespace=namespace,
+            secret_name=secret_name,
+            verify=verify,
+            api_prefix=api_prefix,
+            username_secret=username_secret,
+            password_secret=password_secret,
+            username_key=username_key,
+            password_key=password_key,
+        )
+        ret["result"] = result.get("success", False)
+        ret["comment"] = result.get("message", "Unknown error")
+        ret["changes"] = {"updated": True} if result.get("updated", False) else {}
+    except Exception as e:
+        ret["result"] = False
+        ret["comment"] = f"Failed to ensure identity provider {alias}: {str(e)[:100]}..."
+        ret["changes"] = {}
+
+    return ret
+
+
+def identity_provider_mapper_present(
+    name,
+    realm,
+    alias,
+    identity_provider_mapper="oidc-user-attribute-idp-mapper",
+    config=None,
+    keycloak_addr="k8s://keycloak/keycloak-service:8443",
+    token=None,
+    realm_username=None,
+    realm_password=None,
+    admin_client_id="admin-cli",
+    admin_client_secret=None,
+    namespace="keycloak",
+    secret_name="keycloak-admin",
+    verify=False,
+    api_prefix="",
+    username_secret=None,
+    password_secret=None,
+    username_key="username",
+    password_key="password",
+):
+    """
+    Ensure a mapper exists on an identity provider.
+
+    name
+        Mapper name. Also the state id.
+
+    alias
+        Identity provider the mapper is attached to.
+
+    identity_provider_mapper
+        Defaults to oidc-user-attribute-idp-mapper. claim maps to
+        user.attribute. syncMode FORCE overwrites that attribute on login.
+
+    Example:
+    .. code-block:: yaml
+
+        rsc_groups:
+          keycloak.identity_provider_mapper_present:
+            - name: groups
+            - realm: runai
+            - alias: rsc-oidc
+            - api_prefix: auth
+            - config:
+                claim: groups
+                user.attribute: GROUPS
+                syncMode: FORCE
+    """
+    ret = _state_ret(name)
+    try:
+        result = __salt__["kinetic_keycloak.identity_provider_mapper_present"](
+            realm=realm,
+            alias=alias,
+            name=name,
+            identity_provider_mapper=identity_provider_mapper,
+            config=config,
+            keycloak_addr=keycloak_addr,
+            token=token,
+            realm_username=realm_username,
+            realm_password=realm_password,
+            admin_client_id=admin_client_id,
+            admin_client_secret=admin_client_secret,
+            namespace=namespace,
+            secret_name=secret_name,
+            verify=verify,
+            api_prefix=api_prefix,
+            username_secret=username_secret,
+            password_secret=password_secret,
+            username_key=username_key,
+            password_key=password_key,
+        )
+        ret["result"] = result.get("success", False)
+        ret["comment"] = result.get("message", "Unknown error")
+        ret["changes"] = {"updated": True} if result.get("updated", False) else {}
+    except Exception as e:
+        ret["result"] = False
+        ret["comment"] = f"Failed to ensure identity provider mapper {name}: {str(e)[:100]}..."
+        ret["changes"] = {}
+    return ret
+
+
 def client_absent(
     name,
     realm,

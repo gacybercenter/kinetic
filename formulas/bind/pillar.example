@@ -1,0 +1,209 @@
+# formulas/bind reads res-k8s:dns.
+# zones[].spec is the DNSZone spec. soaRecord must include expire,
+# negativeTtl, refresh, and retry; primaryNs, adminEmail, and serial are
+# not enough. clusterRef is the provider name below, not clusterProviderRef.
+# v0.8.3 does not serve a zone from clusterRef. bind9InstancesFrom is what
+# picks the Bind9Instance resources; without it the zone never tags records.
+# Records with metadata.labels.zone == rsc.gacyberrange.org are selected.
+
+res-k8s:
+  dns:
+    namespace: bindy-system
+    ip: 10.150.1.53
+    provider:
+      name: production-dns
+      spec:
+        version: "9.18"
+        primary:
+          replicas: 1
+        global:
+          allowQuery:
+            - 0.0.0.0/0
+          allowTransfer:
+            - 10.0.0.0/8
+    zones:
+      - name: rsc-gacyberrange-org
+        spec:
+          zoneName: rsc.gacyberrange.org
+          clusterRef: production-dns
+          bind9InstancesFrom:
+            - selector:
+                matchLabels:
+                  bindy.firestoned.io/cluster: production-dns
+                  bindy.firestoned.io/role: primary
+          recordsFrom:
+            - selector:
+                matchLabels:
+                  zone: rsc.gacyberrange.org
+          soaRecord:
+            primaryNs: ns1.rsc.gacyberrange.org.
+            adminEmail: admin.rsc.gacyberrange.org.
+            serial: 2026120301
+            refresh: 3600
+            retry: 600
+            expire: 604800
+            negativeTtl: 86400
+      - name: int-rsc-gacyberrange-org
+        spec:
+          zoneName: int.rsc.gacyberrange.org
+          clusterRef: production-dns
+          bind9InstancesFrom:
+            - selector:
+                matchLabels:
+                  bindy.firestoned.io/cluster: production-dns
+                  bindy.firestoned.io/role: primary
+          recordsFrom:
+            - selector:
+                matchLabels:
+                  zone: int.rsc.gacyberrange.org
+          soaRecord:
+            primaryNs: ns1.int.rsc.gacyberrange.org.
+            adminEmail: admin.int.rsc.gacyberrange.org.
+            serial: 2026120302
+            refresh: 3600
+            retry: 600
+            expire: 604800
+            negativeTtl: 86400
+      - name: runai-int-rsc-gacyberrange-org
+        spec:
+          zoneName: runai.int.rsc.gacyberrange.org
+          clusterRef: production-dns
+          bind9InstancesFrom:
+            - selector:
+                matchLabels:
+                  bindy.firestoned.io/cluster: production-dns
+                  bindy.firestoned.io/role: primary
+          recordsFrom:
+            - selector:
+                matchLabels:
+                  zone: runai.int.rsc.gacyberrange.org
+          soaRecord:
+            primaryNs: ns1.runai.int.rsc.gacyberrange.org.
+            adminEmail: admin.runai.int.rsc.gacyberrange.org.
+            serial: 2026120303
+            refresh: 3600
+            retry: 600
+            expire: 604800
+            negativeTtl: 86400
+    # kind defaults to ARecord. labels.zone must match the zone selector.
+    # spec.name is the name inside the zone, not the object name.
+    records:
+      - name: rsc-cinder
+        labels:
+          zone: rsc.gacyberrange.org
+        spec:
+          name: cinder
+          ipv4Addresses:
+            - 10.150.1.247
+      - name: rsc-cloudformation
+        labels:
+          zone: rsc.gacyberrange.org
+        spec:
+          name: cloudformation
+          ipv4Addresses:
+            - 10.150.1.247
+      - name: rsc-console
+        labels:
+          zone: rsc.gacyberrange.org
+        spec:
+          name: console
+          ipv4Addresses:
+            - 10.150.1.43
+      - name: rsc-dashboard
+        labels:
+          zone: rsc.gacyberrange.org
+        spec:
+          name: dashboard
+          ipv4Addresses:
+            - 10.150.1.247
+      - name: rsc-glance
+        labels:
+          zone: rsc.gacyberrange.org
+        spec:
+          name: glance
+          ipv4Addresses:
+            - 10.150.1.247
+      - name: rsc-heat
+        labels:
+          zone: rsc.gacyberrange.org
+        spec:
+          name: heat
+          ipv4Addresses:
+            - 10.150.1.247
+      - name: rsc-keycloak
+        labels:
+          zone: rsc.gacyberrange.org
+        spec:
+          name: keycloak
+          ipv4Addresses:
+            - 10.150.1.247
+      - name: rsc-keystone
+        labels:
+          zone: rsc.gacyberrange.org
+        spec:
+          name: keystone
+          ipv4Addresses:
+            - 10.150.1.247
+      - name: rsc-ldap
+        labels:
+          zone: rsc.gacyberrange.org
+        spec:
+          name: ldap
+          ipv4Addresses:
+            - 10.150.1.245
+      - name: rsc-neutron
+        labels:
+          zone: rsc.gacyberrange.org
+        spec:
+          name: neutron
+          ipv4Addresses:
+            - 10.150.1.247
+      - name: rsc-nova
+        labels:
+          zone: rsc.gacyberrange.org
+        spec:
+          name: nova
+          ipv4Addresses:
+            - 10.150.1.247
+      - name: rsc-placement
+        labels:
+          zone: rsc.gacyberrange.org
+        spec:
+          name: placement
+          ipv4Addresses:
+            - 10.150.1.247
+      - name: rsc-swift
+        labels:
+          zone: rsc.gacyberrange.org
+        spec:
+          name: swift
+          ipv4Addresses:
+            - 10.150.1.247
+      - name: int-rsc-api-logger
+        labels:
+          zone: int.rsc.gacyberrange.org
+        spec:
+          name: api.logger
+          ipv4Addresses:
+            - 10.150.1.43
+      - name: int-rsc-docs
+        labels:
+          zone: int.rsc.gacyberrange.org
+        spec:
+          name: docs
+          ipv4Addresses:
+            - 10.150.1.43
+      - name: int-rsc-logger
+        labels:
+          zone: int.rsc.gacyberrange.org
+        spec:
+          name: logger
+          ipv4Addresses:
+            - 10.150.1.43
+      - name: int-rsc-res-ceph
+        labels:
+          zone: int.rsc.gacyberrange.org
+        spec:
+          name: res-ceph
+          ipv4Addresses:
+            - 10.150.1.43
