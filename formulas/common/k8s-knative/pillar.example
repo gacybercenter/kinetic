@@ -25,7 +25,7 @@
 #   gateway.class: traefik
 #   gateway.name: traefik-internal
 #   gateway.namespace: ingress
-#   gateway.service: traefik-external
+#   gateway.service: traefik-internal   # probe target and published address
 #   gateway.section: websecure
 #
 # Do not set domain_template in a Jinja pillar. Salt renders the braces.

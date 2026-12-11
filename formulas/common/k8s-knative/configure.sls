@@ -10,8 +10,10 @@ include:
    no ReferenceGrant is required for backends.
 
    class must be the GatewayClass name (traefik), not the Gateway name.
-   service is the Traefik Service net-gateway-api probes. Traefik is not
-   in the extension's tested-ingress list. supported-features is left empty.
+   service is the Service net-gateway-api probes and whose address it
+   publishes. That is the internal Gateway's Service, not the Helm release
+   traefik-external. Traefik is not in the extension's tested-ingress list.
+   supported-features is left empty.
 
    The release YAML resets config-gateway to the Istio example. This patch
    runs after every apply. kubectl patch merge only sets the keys below, so
@@ -31,7 +33,7 @@ include:
        class: traefik
        name: traefik-internal
        namespace: ingress
-       service: traefik-external
+       service: traefik-internal
        section: websecure
 #}
 {% set knative = salt['pillar.get']('res-k8s:knative', {}) %}
@@ -40,7 +42,7 @@ include:
 {% set gw_class = gateway.get('class', 'traefik') %}
 {% set gw_name = gateway.get('name', 'traefik-internal') %}
 {% set gw_ns = gateway.get('namespace', 'ingress') %}
-{% set gw_svc = gateway.get('service', 'traefik-external') %}
+{% set gw_svc = gateway.get('service', 'traefik-internal') %}
 {% set gw_section = gateway.get('section', 'websecure') %}
 {% set domain = (knative.get('domain') or '') | trim %}
 {% set access = (knative.get('access') or 'external') | trim | lower %}
