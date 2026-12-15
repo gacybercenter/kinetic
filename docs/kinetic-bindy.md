@@ -4,7 +4,7 @@ Salt execution module `kinetic_bindy` and state module `bindy` for the DNS
 records in the [Bindy records guide](https://bindy.firestoned.io/guide/records-guide/).
 
 Each function creates or updates one namespaced custom resource through the
-Kubernetes API. It does not write a manifest. A second run that already
+Kubernetes API.. It does not write a manifest. A second run that already
 matches reports success with no changes.
 
 These are the v0.8.3 CRD fields. That is the release `formulas/bind/install.sls`
