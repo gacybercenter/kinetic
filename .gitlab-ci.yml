@@ -2,7 +2,10 @@ image: python:slim
 
 stages:
   - lint
-  - pages
+  - ingest
+
+variables:
+  RAG_INGEST_URL: "http://job-rag-api-cip.runai-gcr-ai.svc.cluster.local:8080/ingest"
 
 pylint:
   stage: lint
@@ -25,23 +28,52 @@ pylint:
       - _runners/**/*
       - _states/**/*
 
-pages:
+ingest-docs:
+  stage: ingest
+  image: docker.io/curlimages/curl:latest
   tags:
-    - docker-gcc
-  stage: pages
-  image:
-    name: antora/antora:latest
-    entrypoint: [/bin/sh, -c]
+    - kinetic-docs
+  resource_group: rag-docs-ingest
+  variables:
+    GIT_DEPTH: "0"
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "on-prem-dev"'
+      changes:
+        - docs/**/*
+  before_script:
+    - apt-get update
+    - apt-get install -y --no-install-recommends curl ca-certificates findutils git
+    - rm -rf /var/lib/apt/lists/*
   script:
-    - echo 'nav:' >> docs/antora.yml
-    - echo '  - modules/documentation/nav.adoc' >> docs/antora.yml
-    - antora site.yml --stacktrace
-    - echo '<html><meta http-equiv="refresh" content="0; url=./docs/latest/index.html"/></html>' > public/index.html
-  artifacts:
-    expire_in: 3 month
-    paths:
-      - public
-  only:
-    changes:
-      - site.yml
-      - docs/**/*
+    - |
+      set -euo pipefail
+      prefix="${CI_PROJECT_PATH}"
+      before="${CI_COMMIT_BEFORE_SHA:-}"
+      zero="0000000000000000000000000000000000000000"
+      if [ -z "$before" ] || [ "$before" = "$zero" ] || ! git cat-file -e "${before}^{commit}" 2>/dev/null; then
+        echo "No usable before SHA (${before:-unset}); uploading all markdown files"
+        if [ -d docs ]; then
+          mapfile -d '' files < <(find docs -type f -name '*.md' -print0 | sort -z)
+        else
+          mapfile -d '' files < <(find . -type f -name '*.md' -not -path './.git/*' -print0 | sort -z)
+        fi
+      else
+        mapfile -t files < <(git diff --name-only "$before" "$CI_COMMIT_SHA" | grep '\.md$' || true)
+      fi
+      args=()
+      echo "Uploading:"
+      for f in "${files[@]+"${files[@]}"}"; do
+        [ -n "$f" ] || continue
+        if [ ! -f "$f" ]; then
+          echo "  skip (deleted or missing): ${f}"
+          continue
+        fi
+        echo "  ${prefix}/${f}"
+        args+=(-F "files=@${f};filename=${prefix}/${f}")
+      done
+      if [ "${#args[@]}" -eq 0 ]; then
+        echo "No markdown files to upload"
+        exit 0
+      fi
+      curl -sfS -X POST "${RAG_INGEST_URL}" "${args[@]}"
+      echo "Ingest complete"
