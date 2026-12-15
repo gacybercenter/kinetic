@@ -8,7 +8,7 @@ Kubernetes API. It does not write a manifest. A second run that already
 matches reports success with no changes.
 
 These are the v0.8.3 CRD fields. That is the release `formulas/bind/install.sls`
-pins. The guide's examples are close, but not always the schema: `text` is a
+pins. The guides examples are close, but not always the schema: `text` is a
 list, and `ipv4Address` (singular) is gone.
 
 ## How a record gets into a zone

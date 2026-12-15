@@ -30,7 +30,8 @@ pylint:
 
 ingest-docs:
   stage: ingest
-  image: docker.io/curlimages/curl:latest
+  # curlimages/curl is Alpine and has no apt-get. This job installs with apt.
+  image: debian:bookworm-slim
   tags:
     - kinetic-docs
   resource_group: rag-docs-ingest
