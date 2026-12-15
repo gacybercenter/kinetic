@@ -49,19 +49,15 @@ ingest-docs:
     - |
       set -euo pipefail
       prefix="${CI_PROJECT_PATH}"
-      before="${CI_COMMIT_BEFORE_SHA:-}"
-      zero="0000000000000000000000000000000000000000"
       list=$(mktemp)
-      if [ -z "$before" ] || [ "$before" = "$zero" ] || ! git cat-file -e "${before}^{commit}" 2>/dev/null; then
-        echo "No usable before SHA (${before:-unset}); uploading all markdown files"
-        if [ -d docs ]; then
-          find docs -type f -name '*.md' -print0 | sort -z > "$list"
-        else
-          find . -type f -name '*.md' -not -path './.git/*' -print0 | sort -z > "$list"
-        fi
-      else
-        git diff --name-only "$before" "$CI_COMMIT_SHA" | grep '\.md$' | tr '\n' '\0' > "$list" || true
+      # Full docs/ set, not the diff. A merge often changes one file, and
+      # the ingest API has no other way to catch the rest.
+      if [ ! -d docs ]; then
+        echo "docs/ is missing"
+        exit 1
       fi
+      find docs -type f -name '*.md' -print0 | sort -z > "$list"
+      echo "Found $(tr -cd '\0' < "$list" | wc -c) markdown files under docs/"
       # One POST per file. A single multipart body with repeated files=
       # fields is stored as only the first part.
       count=0
