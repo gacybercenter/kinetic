@@ -51,30 +51,39 @@ ingest-docs:
       prefix="${CI_PROJECT_PATH}"
       before="${CI_COMMIT_BEFORE_SHA:-}"
       zero="0000000000000000000000000000000000000000"
+      list=$(mktemp)
       if [ -z "$before" ] || [ "$before" = "$zero" ] || ! git cat-file -e "${before}^{commit}" 2>/dev/null; then
         echo "No usable before SHA (${before:-unset}); uploading all markdown files"
         if [ -d docs ]; then
-          mapfile -d '' files < <(find docs -type f -name '*.md' -print0 | sort -z)
+          find docs -type f -name '*.md' -print0 | sort -z > "$list"
         else
-          mapfile -d '' files < <(find . -type f -name '*.md' -not -path './.git/*' -print0 | sort -z)
+          find . -type f -name '*.md' -not -path './.git/*' -print0 | sort -z > "$list"
         fi
       else
-        mapfile -t files < <(git diff --name-only "$before" "$CI_COMMIT_SHA" | grep '\.md$' || true)
+        git diff --name-only "$before" "$CI_COMMIT_SHA" | grep '\.md$' | tr '\n' '\0' > "$list" || true
       fi
-      args=()
-      echo "Uploading:"
-      for f in "${files[@]+"${files[@]}"}"; do
+      # One POST per file. A single multipart body with repeated files=
+      # fields is stored as only the first part.
+      count=0
+      while IFS= read -r -d '' f; do
         [ -n "$f" ] || continue
         if [ ! -f "$f" ]; then
-          echo "  skip (deleted or missing): ${f}"
+          echo "skip (deleted or missing): ${f}"
           continue
         fi
-        echo "  ${prefix}/${f}"
-        args+=(-F "files=@${f};filename=${prefix}/${f}")
-      done
-      if [ "${#args[@]}" -eq 0 ]; then
+        echo "POST ${prefix}/${f}"
+        code=$(curl -sS -o /tmp/ingest-body -w '%{http_code}' -X POST "${RAG_INGEST_URL}" \
+          -F "files=@${f};filename=${prefix}/${f}")
+        cat /tmp/ingest-body
+        echo
+        if [ "$code" -lt 200 ] || [ "$code" -ge 300 ]; then
+          echo "Ingest failed for ${f} (HTTP ${code})"
+          exit 1
+        fi
+        count=$((count + 1))
+      done < "$list"
+      if [ "$count" -eq 0 ]; then
         echo "No markdown files to upload"
         exit 0
       fi
-      curl -sfS -X POST "${RAG_INGEST_URL}" "${args[@]}"
-      echo "Ingest complete"
+      echo "Ingest complete (${count} files)"
