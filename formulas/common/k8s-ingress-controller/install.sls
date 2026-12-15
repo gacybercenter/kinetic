@@ -47,13 +47,19 @@ install_metallb:
        - k8s: metallb_namespace
        - cmd: update_helm_repos
 
-# Install or upgrade Traefik Ingress Controller for external traffic
+# Install or upgrade Traefik Ingress Controller for external traffic.
+# websecure idleTimeout is an entrypoint transport setting, not a Gateway
+# listener field. The chart key is ports.websecure.transport.respondingTimeouts,
+# not ports.websecure.http. One hour keeps Run:ai websockets from being
+# closed while idle. --set wins over res-k8s:lbs:ingress.
 install_traefik_external_ingress_controller:
   k8s_helm.helm_release_present:
     - release_name: traefik-external
     - chart_name: traefik/traefik
     - namespace: {{ pillar.get('traefik_external_namespace', 'ingress') }}
     - pillar_key: res-k8s:lbs:ingress
+    - set_values:
+      - ports.websecure.transport.respondingTimeouts.idleTimeout=3600s
     - keep_values_file: True
     - wait_timeout: 300
     - wait_interval: 10

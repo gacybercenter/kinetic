@@ -94,7 +94,9 @@ osh:
               matchLabels:
                 kubernetes.io/metadata.name: ingress
       # OpenID is not loaded unless named here. Do not pass this through
-      # helm --set: the comma is parsed as another --set value.
+      # helm --set: the comma is parsed as another --set value. The formula
+      # always sets POSTGRESQL_AUTO_CREATE_ACCOUNTS=true
+      # (postgresql-auto-create-accounts). Do not set that one here.
       guacamole:
         extraEnv:
           - name: EXTENSION_PRIORITY

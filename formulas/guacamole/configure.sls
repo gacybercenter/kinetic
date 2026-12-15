@@ -58,6 +58,23 @@ include:
 {% set image_repo = image.get('repository', 'registry.gitlab.com/gacybercenter/open/kinetic/containers/kinetic-guacamole') %}
 {% set image_tag = image.get('tag', 'latest') %}
 {% set image_pull_policy = image.get('pull_policy', 'Always' if image_tag == 'latest' else 'IfNotPresent') %}
+{# postgresql-auto-create-accounts. The image maps that property from
+   POSTGRESQL_AUTO_CREATE_ACCOUNTS. OpenID login does not insert a
+   guacamole_user row unless this is true, so group grants never attach.
+   extraEnv is a list; --set would replace an index. Merge a copy instead. #}
+{% set guac_values = {} %}
+{% do guac_values.update(salt['pillar.get']('osh:guacamole:values', {})) %}
+{% set guacamole_cfg = {} %}
+{% do guacamole_cfg.update(guac_values.get('guacamole') or {}) %}
+{% set extra_env = [] %}
+{% for item in (guacamole_cfg.get('extraEnv') or []) %}
+{% if not (item is mapping and item.get('name') == 'POSTGRESQL_AUTO_CREATE_ACCOUNTS') %}
+{% do extra_env.append(item) %}
+{% endif %}
+{% endfor %}
+{% do extra_env.append({'name': 'POSTGRESQL_AUTO_CREATE_ACCOUNTS', 'value': 'true'}) %}
+{% do guacamole_cfg.update({'extraEnv': extra_env}) %}
+{% do guac_values.update({'guacamole': guacamole_cfg}) %}
 
 {% set hostnames = [] %}
 {% for h in guac.get('ingress', {}).get('hosts', []) %}
@@ -233,8 +250,9 @@ install_guacamole:
     - wait_timeout: {{ guac.get('wait_timeout', 600) }}
     - wait_interval: 10
     - keep_values_file: true
-    - pillar_key: osh:guacamole:values
-    {# External CNPG, not the bundled subchart. Chart Ingress is unused. #}
+    - values_dict: {{ guac_values | tojson }}
+    {# External CNPG, not the bundled subchart. Chart Ingress is unused.
+       POSTGRESQL_AUTO_CREATE_ACCOUNTS is postgresql-auto-create-accounts. #}
     - set_values:
       - fullnameOverride={{ release }}
       - postgresql.enabled=false

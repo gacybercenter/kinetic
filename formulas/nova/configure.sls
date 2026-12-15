@@ -89,6 +89,18 @@ console_httproute:
     - require:
       - k8s: console_https_middleware
 
+{# Job spec.template is immutable. Helm cannot patch nova-cell-setup (or
+   db-sync, db-init, the keystone jobs) once the chart values change, and
+   every apply sends values. Drop the Jobs first so the upgrade recreates
+   them. Deployments and DaemonSets are not Jobs, so this leaves nova-api
+   and nova-compute running. #}
+reset_nova_jobs:
+  cmd.run:
+    - name: kubectl delete job -n openstack -l application=nova --ignore-not-found
+    - require:
+      - k8s: nova_httproute
+      - k8s: console_httproute
+
 install_nova:
   k8s_helm.helm_release_present:
     - release_name: nova
@@ -136,3 +148,4 @@ install_nova:
     - require:
       - k8s: nova_httproute
       - k8s: console_httproute
+      - cmd: reset_nova_jobs

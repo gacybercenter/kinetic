@@ -49,6 +49,35 @@ include:
 {% set cluster_name = cluster_values.get('name', runai.get('cluster_name', 'rsc')) %}
 {% set connect_version = cluster_version or cp_version %}
 {% set connect_values = '/var/cache/kinetic/runai-cluster-connect.yaml' %}
+{# HTTPRoutes are not chart resources. The control-plane chart can create
+   Ingress or HTTPRoute objects, and both fight the Traefik Gateway this
+   cluster already has. Salt owns the routes from res-k8s:gpu:runai:gateway
+   unless the chart is told to own them
+   (values.controlPlane.global.gatewayAPI.enabled, which is
+   res-k8s:gpu:runai:values:controlPlane). TLS terminates on the Gateway
+   listener (websecure on traefik-internal), so the route has no TLS block.
+   Backend names and ports are the Services the chart creates. A route is
+   skipped when service or port is missing. gateway_name / httproutes on
+   gpu:runai are the old location. #}
+{% set runai_gw = runai.get('gateway') or {} %}
+{% set gw_api = ((cp_values or {}).get('global') or {}).get('gatewayAPI') or salt['pillar.get']('res-k8s:gpu:values:controlPlane:global:gatewayAPI') or {} %}
+{% set gw_api_enabled = gw_api.get('enabled') if gw_api is mapping else gw_api %}
+{% set chart_owns_routes = gw_api_enabled == True or (gw_api_enabled | string | lower) in ['true', 'yes', '1'] %}
+{% set routes = [] if chart_owns_routes else (runai_gw.get('routes') or runai_gw.get('httproutes') or runai.get('httproutes') or []) %}
+{% set route_gateway = runai_gw.get('name', runai.get('gateway_name', 'traefik-internal')) %}
+{% set route_gateway_ns = runai_gw.get('namespace', runai.get('gateway_namespace', 'ingress')) %}
+{% set route_section = runai_gw.get('section', runai.get('gateway_section', 'websecure')) %}
+{# Traefik Middleware is namespaced, and an HTTPRoute can only ExtensionRef
+   one in its own namespace. One websocket-headers per namespace that asks. #}
+{% set ws_namespaces = [] %}
+{% for route in routes %}
+{% if route.get('websocket') %}
+{% set ws_ns = route.get('namespace', cp_ns) %}
+{% if ws_ns not in ws_namespaces %}
+{% do ws_namespaces.append(ws_ns) %}
+{% endif %}
+{% endif %}
+{% endfor %}
 
 ensure_runai_repo:
   k8s_helm.helm_repo_present:
@@ -56,6 +85,65 @@ ensure_runai_repo:
     - repo_url: https://helm.ngc.nvidia.com/nvidia/runai
     - username: "$oauthtoken"
     - password_pillar: res-k8s:gpu:runai:ngc_api_key
+
+{# kube-prometheus-stack ships the operator and its CRDs. Helm v3 installs
+   CRDs on the first release and never upgrades them, and a client-side apply
+   fails because the CRDs exceed the last-applied-configuration annotation
+   limit. Server-side apply is the README's path, then the release installs
+   the operator. crds.enabled stays false so the release does not fight that
+   the apply. The nil selector flags make Prometheus scrape Run:ai monitors,
+   which do not carry this release's label. The chart default for
+   maximumStartupDurationSeconds is 0, and the CRD rejects that (minimum 60).
+   prometheus_crds_version pins both the CRDs and the operator chart.
+   res-k8s:gpu:runai:prometheus:values is extra chart values (storage,
+   Grafana). --set wins over that dict. #}
+{% set prom = runai.get('prometheus') or {} %}
+{% set prom_ns = prom.get('namespace', 'monitoring') %}
+{% set prom_release = prom.get('release', 'kube-prometheus-stack') %}
+{% set prom_crds_version = (prom.get('version') or runai.get('prometheus_crds_version') or '') | trim %}
+{% set prom_crds_chart = 'kube-prometheus-stack' ~ (' --version ' ~ prom_crds_version if prom_crds_version else '') %}
+{% set prom_values = prom.get('values') or {} %}
+
+ensure_prometheus_repo:
+  k8s_helm.helm_repo_present:
+    - repo_name: prometheus-community
+    - repo_url: https://prometheus-community.github.io/helm-charts
+
+ensure_prometheus_namespace:
+  k8s.namespace_present:
+    - namespace: {{ prom_ns }}
+
+install_prometheus_crds:
+  cmd.run:
+    - name: helm show crds prometheus-community/{{ prom_crds_chart }} | kubectl apply --server-side --force-conflicts -f -
+    - require:
+      - k8s_helm: ensure_prometheus_repo
+
+install_kube_prometheus_stack:
+  k8s_helm.helm_release_present:
+    - release_name: {{ prom_release }}
+    - chart_name: prometheus-community/kube-prometheus-stack
+    - namespace: {{ prom_ns }}
+{%- if prom_values %}
+    - values_dict: {{ prom_values | tojson }}
+{%- endif %}
+{%- if prom_crds_version %}
+    - version: {{ prom_crds_version | yaml_dquote }}
+{%- endif %}
+    - set_values:
+      - crds.enabled=false
+      - prometheus.prometheusSpec.maximumStartupDurationSeconds=600
+      - prometheus.prometheusSpec.serviceMonitorSelectorNilUsesHelmValues=false
+      - prometheus.prometheusSpec.podMonitorSelectorNilUsesHelmValues=false
+      - prometheus.prometheusSpec.probeSelectorNilUsesHelmValues=false
+      - prometheus.prometheusSpec.ruleSelectorNilUsesHelmValues=false
+    - wait: true
+    - wait_timeout: 900
+    - wait_interval: 15
+    - require:
+      - k8s_helm: ensure_prometheus_repo
+      - k8s: ensure_prometheus_namespace
+      - cmd: install_prometheus_crds
 
 ensure_runai_namespace:
   k8s.namespace_present:
@@ -68,6 +156,11 @@ ensure_runai_namespace:
    the trust-manager ConfigMap already copied into this namespace. #}
 {% set ca_cm = ((pillar.get('res-k8s') or {}).get('rsc-cert-ca') or {}).get('name', 'rsc-cert-ca') %}
 {% set runai_ca = salt['kinetic_k8s.get_configmap_value'](runai_ns, ca_cm, 'ca.crt', '') %}
+{# Requisite module has to match the rendered state. A missing CA or NGC
+   key is test.fail_without_changes, not a k8s state. #}
+{% set ca_req = 'k8s' if (runai_ca | trim) else 'test' %}
+{% set pull_req = 'k8s' if ngc_key else 'test' %}
+{% set register_req = 'runai' if (runai_api.get('client_id') and runai_api.get('client_secret') and runai_url and connect_version) else 'test' %}
 {% if not (runai_ca | trim) %}
 ensure_runai_ca_secret:
   test.fail_without_changes:
@@ -146,12 +239,74 @@ ensure_runai_admin_secret:
     - require:
       - k8s: ensure_runai_namespace
 {% endif %}
+{% for ws_ns in ws_namespaces %}
+runai_websocket_middleware_{{ ws_ns }}:
+  k8s.middleware_present:
+    - name: websocket-headers
+    - namespace: {{ ws_ns }}
+    - headers:
+        customRequestHeaders:
+          Connection: {{ 'Upgrade' | yaml_dquote }}
+          Upgrade: {{ 'websocket' | yaml_dquote }}
+    - require:
+      - k8s: ensure_runai_namespace
+{% endfor %}
+
+{% for route in routes %}
+{% set route_name = route.get('name') %}
+{% set route_ns = route.get('namespace', cp_ns) %}
+{% set route_hosts = route.get('hostnames') or [] %}
+{% set route_svc = route.get('service') %}
+{% set route_port = route.get('port') %}
+{% set route_path = route.get('path', '/') %}
+{% set route_ws = route.get('websocket') %}
+{% if route_name and route_svc and route_port and route_hosts %}
+runai_httproute_{{ route_name }}:
+  k8s.httproute_present:
+    - name: {{ route_name }}
+    - namespace: {{ route_ns }}
+    - parent_refs:
+        - name: {{ route.get('gateway_name', route_gateway) }}
+          namespace: {{ route.get('gateway_namespace', route_gateway_ns) }}
+          sectionName: {{ route.get('gateway_section', route_section) }}
+    - hostnames: {{ route_hosts | tojson }}
+    - rules:
+        - matches:
+            - path:
+                type: PathPrefix
+                value: {{ route_path | yaml_dquote }}
+{%- if route_ws %}
+          filters:
+            - type: ExtensionRef
+              extensionRef:
+                group: traefik.io
+                kind: Middleware
+                name: websocket-headers
+{%- endif %}
+          backendRefs:
+            - name: {{ route_svc }}
+              port: {{ route_port }}
+    - require:
+      - k8s: ensure_runai_namespace
+{%- if route_ws %}
+      - k8s: runai_websocket_middleware_{{ route_ns }}
+{%- endif %}
+{% else %}
+runai_httproute_{{ route_name or loop.index }}:
+  test.fail_without_changes:
+    - name: {{ route_name or 'runai-httproute' }}
+    - comment: "res-k8s:gpu:runai:gateway:routes entries need name, service, port, and hostnames."
+{% endif %}
+{% endfor %}
+
 {% if not cp_values %}
 install_runai_backend:
   test.fail_without_changes:
     - name: {{ cp_release }}
     - comment: "res-k8s:gpu:runai:values:controlPlane is missing. That dict is passed to helm as the control-plane chart values."
 {% else %}
+{# Routes first. The control-plane upgrade probes its public URL, and that
+   path is the HTTPRoute on the Traefik Gateway. #}
 install_runai_backend:
   k8s_helm.helm_release_present:
     - release_name: {{ cp_release }}
@@ -166,9 +321,18 @@ install_runai_backend:
     - wait_interval: 15
     - require:
       - k8s_helm: ensure_runai_repo
+      - k8s_helm: install_kube_prometheus_stack
       - k8s: ensure_runai_namespace
-      - k8s: ensure_runai_pull_secret
-      - k8s: ensure_runai_ca_secret
+      - {{ pull_req }}: ensure_runai_pull_secret
+      - {{ ca_req }}: ensure_runai_ca_secret
+{%- for route in routes %}
+{%- set req_name = route.get('name') %}
+{%- if req_name and route.get('service') and route.get('port') and route.get('hostnames') %}
+      - k8s: runai_httproute_{{ req_name }}
+{%- else %}
+      - test: runai_httproute_{{ req_name or loop.index }}
+{%- endif %}
+{%- endfor %}
 {% endif %}
 
 {# Backend helm --wait is off. This polls the Management API, registers
@@ -224,6 +388,8 @@ install_runai_cluster:
   test.fail_without_changes:
     - name: {{ cluster_release }}
     - comment: "res-k8s:gpu:runai:values:cluster is missing. That dict is passed to helm as the cluster chart values."
+    - require:
+      - test: knative_ready
 {% else %}
 install_runai_cluster:
   k8s_helm.helm_release_present:
@@ -249,10 +415,12 @@ install_runai_cluster:
     - wait_interval: 15
     - require:
       - k8s_helm: ensure_runai_repo
+      - k8s_helm: install_kube_prometheus_stack
       - k8s: ensure_runai_namespace
-      - k8s: ensure_runai_pull_secret
-      - k8s: ensure_runai_ca_secret
-      - runai: register_runai_cluster
+      - {{ pull_req }}: ensure_runai_pull_secret
+      - {{ ca_req }}: ensure_runai_ca_secret
+      - {{ register_req }}: register_runai_cluster
+      - test: knative_ready
 {% endif %}
 
 {# Run:ai's embedded Keycloak brokers into realm rsc as this client.
