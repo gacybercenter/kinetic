@@ -1,103 +1,61 @@
 # k8s-ingress-controller Formula
 
-Deploys Traefik as a dual (internal + external) ingress controller using Gateway API and MetalLB, with HTTPRoute-based certificate management.
+Installs MetalLB and one Traefik release, then creates two Gateway API Gateways and two cert-manager Certificates. It does not install NGINX. `orch/k8s-ingress-controller.sls` still says NGINX. The state id is `deploy_nginx_ingress_controller`.
 
-## Purpose
+`init.sls` includes `configure.sls`. `configure.sls` includes `install.sls`. Applying `formulas.common.k8s-ingress-controller` is the whole set. Applying `install.sls` alone fails, because the MetalLB release requires `metallb_namespace`, and that state is in `configure.sls`.
 
-This formula sets up a complete ingress solution with:
-- MetalLB for LoadBalancer IP management (internal: 10.150.1.43, external: 10.150.1.247)
-- Two Traefik instances with Gateway API
-- Automatic TLS certificates via HTTP-01 challenges (using HTTPRoute)
+## What it does
 
-## Network Flow
+1. Includes the Helm binary install, then a `test.nop` that requires that SLS.
+2. Adds repos `metallb` (`https://metallb.github.io/metallb`) and `traefik` (`https://traefik.github.io/charts`), then runs `helm repo update`.
+3. Creates namespace `metallb_namespace`, default `metallb-system`.
+4. Creates two MetalLB pools and L2 advertisements. Each pool is a single address, written as `ip-ip`. Pool names are `lb-pool-internal` and `lb-pool-external`. The advertisement namespace is hardcoded `metallb-system`, not `metallb_namespace`. The `namespace` argument on those states is `unused-namespace`. MetalLB is cluster-scoped.
+5. Installs MetalLB release `metallb` from `metallb/metallb` in `metallb_namespace`. No chart values. Helm waits, 300s.
+6. Installs one Traefik release, `traefik-external`, from `traefik/traefik` in `traefik_external_namespace`, default `ingress`. Values are `res-k8s:lbs:ingress`. `--set ports.websecure.transport.respondingTimeouts.idleTimeout=3600s` wins over that dict. That key is an entrypoint transport setting, not a Gateway listener field. One hour keeps Run:ai websockets from being closed while idle. The values file is kept. Helm waits, 300s.
+7. Creates two cert-manager Certificates in `ingress`, from `res-k8s:certs:external` and `res-k8s:certs:internal`. Secret name is `<name>-secret`. Issuer kind is `ClusterIssuer`. Duration 2160h, renew 360h before expiry. These are not HTTP-01 HTTPRoutes. The issuer has to already exist. External is typically Let's Encrypt. Internal is `cyberrange-ca-issuer` from `formulas/common/k8s-certmanager`.
+8. Creates Gateway `traefik-external` in `ingress`, class `traefik`. Address is hardcoded `10.150.1.247`. Listeners `web-ext` port 9080 and `websecure-ext` port 9443. TLS on `websecure-ext` uses Secret `ext-ingress-cert-secret`. Routes from all namespaces are allowed.
+9. Creates Gateway `traefik-internal` in `ingress`, class `traefik`. Address is hardcoded `10.150.1.43`. Listeners `web` port 80 and `websecure` port 443. TLS uses Secret `int-ingress-cert-secret`. Routes from all namespaces are allowed.
 
-```mermaid
-flowchart TD
-    subgraph Internet
-        InternetClients[Internet Clients]
-    end
+There is one Traefik Helm release. The second Gateway is a second Gateway object programmed by that same controller. The chart Service is named after the release, `traefik-external`. There is no `traefik-internal` Service unless the chart values create one.
 
-    subgraph "External Network \(NAT\)"
-        ExternalIP[External IP: 10.150.1.247]
-        ExternalGateway["External Gateway<br/>traefik-external<br/>Port 9080→80, 9443→443"]
-    end
+The Gateway addresses are not `res-k8s:lbs:ips`. MetalLB is given those pillar addresses. The Gateways still request the hardcoded ones. If the pillar IPs differ, MetalLB will not hand the Gateway the address in its spec.
 
-    subgraph "Internal Network"
-        InternalIP[Internal IP: 10.150.1.43]
-        InternalGateway["Internal Gateway<br/>traefik-internal<br/>Port 80, 443"]
-        LocalServices["Local Services<br/>(API, Dashboard, etc.)"]
-    end
+The formula does not create GatewayClass `traefik`. The chart does, when the values enable the Gateway API provider. A values dict that leaves the provider off leaves both Gateways unprogrammed.
 
-    InternetClients -->|External Traffic| ExternalIP
-    ExternalIP --> ExternalGateway
-    ExternalGateway -->|NATed| LocalServices
+Other formulas attach routes to these listeners. OpenStack public APIs use `traefik-external` / `websecure-ext`. Consoles, OpenSearch, and Run:ai use `traefik-internal` / `websecure`. Knative probes the Service named in `res-k8s:knative:gateway:service`, default `traefik-internal`, which this formula does not create.
 
-    LocalClients[Internal Clients] --> InternalIP
-    InternalIP --> InternalGateway
-    InternalGateway --> LocalServices
+## Orchestration
 
-    style Internet fill:#f0f0f0,stroke:#666
-    style ExternalIP fill:#e3f2fd,stroke:#1976d2
-    style InternalIP fill:#f3e5f5,stroke:#7b1fa2
-    style ExternalGateway fill:#e3f2fd,stroke:#1976d2
-    style InternalGateway fill:#f3e5f5,stroke:#7b1fa2
+```bash
+salt-run state.orchestrate orch.k8s-ingress-controller pillar='{"k8s": "<minion>"}'
 ```
 
-**Key Points:**
-- **Internal Gateway**: Direct access within local networks only
-- **External Gateway**: Traffic is NAT'd from the external IP to reach internal services
-- Both gateways use the same backend services but through different entry points
+That applies this formula on the named minion. cert-manager and its issuers are not installed here.
 
-## Refactored Certificate Management
-
-Certificates are now managed via the new `res-k8s:certs` pillar structure with separate `external` and `internal` configurations.
-
-**Important**: For external certificates, use `letsencrypt-staging` during testing to avoid rate limiting. Switch to `letsencrypt-prod` for production.
-
-## Pillar Structure Summary
-
-**Key sections to configure:**
-
-- `res-k8s:lbs:ingress` - Traefik Helm values (ports, providers, securityContext)
-- `res-k8s:certs` - Certificate configuration with `external` and `internal` sections
-  - `name`, `issuer`, `commonname`, `dns_names`
-  - External uses Let's Encrypt (`letsencrypt-prod` or `letsencrypt-staging`), internal uses your CA (`cyberrange-ca-issuer`)
-- `metallb_namespace`, `traefik_external_namespace` - namespace settings
-
-See the attached pillar example for the complete structure.
-
-## Key Components Installed
-
-1. **MetalLB** with two IP pools and L2 advertisements
-2. **Traefik** (two Helm releases: internal + external)
-3. **Certificates** via `k8s.certmanager_certificate_present` with HTTPRoute
-4. **Gateway API** resources (`Gateway` with HTTP/HTTPS listeners)
-
-## Usage
+## Pillar
 
 ```yaml
-include:
-  - /formulas/common/k8s-ingress-controller
+metallb_namespace: metallb-system          # default. Pools ignore this and use metallb-system.
+traefik_external_namespace: ingress        # default
+res-k8s:
+  lbs:
+    ips:
+      internal: 10.150.1.43                # MetalLB pool only. Gateway address is hardcoded.
+      external: 10.150.1.247
+    ingress: {}                            # Traefik chart values. idleTimeout --set wins.
+  certs:
+    external:
+      name: ext-ingress-cert
+      issuer: letsencrypt-prod
+      commonname: example.com
+      dns_names:
+        - example.com
+    internal:
+      name: int-ingress-cert
+      issuer: cyberrange-ca-issuer
+      commonname: internal.example.com
+      dns_names:
+        - internal.example.com
 ```
 
-## Dependencies
-
-- `formulas/common/helm` (via `k8s_helm` states)
-- `formulas/common/k8s` (namespace, metallb, gateway, certmanager states)
-- cert-manager with issuers: `letsencrypt-prod`/`letsencrypt-staging` and `cyberrange-ca-issuer`
-- Pre-existing `GatewayClass` named `traefik`
-
-## Notes
-
-- **HTTPRoute-based certificates** replace the previous approach
-- Use staging issuer for external certs during development to avoid rate limits
-- Two separate Traefik releases to support different external IPs
-
-## Files
-
-- `init.sls` — Main entrypoint
-- `install.sls` — Helm releases, certificates (via HTTPRoute), and Gateway resources
-- `configure.sls` — MetalLB configuration
-- `README.md` — This file
-
-**Last updated**: July 2025
+Secret names follow the certificate `name`, plus `-secret`. The Gateways look up `ext-ingress-cert-secret` and `int-ingress-cert-secret`. A different `name` creates a secret the Gateway does not reference.

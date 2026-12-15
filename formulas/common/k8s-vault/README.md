@@ -1,98 +1,71 @@
-# k8s-vault
+# k8s-vault Formula
 
-Deploys HashiCorp Vault in HA mode (Raft integrated storage, Azure Key Vault
-auto-unseal) on Kubernetes and configures it as the KMS backend for Rook/Ceph
-encryption (OSDs and CSI PVC encryption).
+Installs HashiCorp Vault and configures it as the KMS for Rook CSI volume encryption. Auto-unseal is whatever the chart values say. This formula does not set the seal. `orch/k8s-rook-vault.sls` initializes Vault and comments that Azure Key Vault does the unseal.
 
-## Components
+`init.sls` includes `configure.sls`, which includes `install.sls`. Applying `formulas.common.k8s-vault` runs both. Do not do that before Vault is initialized. `configure.sls` talks to the Vault API and needs the root token in Secret `vault-init`. The orchestration applies `install.sls` alone, initializes, then applies `configure.sls`.
 
-- **`install.sls`** - Adds the HashiCorp Helm repo, creates the Vault
-  namespace, issues a cert-manager transport certificate (SANs for each Raft
-  pod, the `vault` service, and the `vault-internal` headless service), and
-  installs the `hashicorp/vault` chart via `k8s_helm.helm_release_present`.
-  Chart values are pillar-driven (`res-k8s:vault`).
-- **`configure.sls`** - Configures Vault for Rook using the idempotent
-  `vault.*` states (backed by the `kinetic_vault` execution module, which
-  talks to the Vault HTTP API directly - no kubectl exec):
-  - ServiceAccount `rook-vault-auth` + `system:auth-delegator`
-    ClusterRoleBinding + long-lived SA token Secret (required on k8s 1.24+)
-  - `kubernetes` auth method enabled and configured from the SA token Secret
-  - kv-v2 secrets engine mounted at `rook/`
-  - `rook` policy (from pillar) and kubernetes auth roles `rook-ceph`
-    (operator/OSD SAs) and `rook-ceph-csi` (CSI provisioner/nodeplugin SAs)
-  - Break-glass `admin` policy + AppRole, with credentials stored in the
-    `vault-admin-approle` k8s Secret (never printed)
-- **`init.sls`** - Includes `configure.sls` (which includes `install.sls`).
+`scripts/vault.sh` is not applied. The states replaced it.
 
-## Orchestration flow (`orch/k8s-rook-vault.sls`)
+## Install
 
-1. Install the Vault Helm release (`install.sls`)
-2. Wait for Vault pods to be Running
-3. `kinetic_vault.initialize` - initializes Vault; the full init response
-   (root token + recovery keys) is stored in the `vault-init` k8s Secret in
-   `rook-ceph`. No manual unseal: Azure Key Vault auto-unseals the cluster.
-4. Apply `configure.sls` (k8s auth, `rook` kv-v2 engine, policies, roles,
-   break-glass AppRole)
-5. `kinetic_vault.status` - verifies Vault is initialized and unsealed
+1. Includes the Helm binary install. That include does not order the repo add.
+2. Adds repo `hashicorp` at `https://helm.releases.hashicorp.com` and runs `helm repo update`.
+3. Creates namespace `res-k8s:vault:global:namespace`.
+4. Creates Certificate `vault-transport-cert`, secret `vault-transport-tls`, ClusterIssuer `cyberrange-ca-issuer`. CN is `vault.<namespace>.svc.cluster.local`. SANs are each name in `res-k8s:vault:nodes`, plus `vault` and `vault-internal` in that namespace. Duration 8760h, renew 720h before expiry. The issuer is fixed. cert-manager has to already have `cyberrange-ca-issuer`.
+5. Installs release `vault` from `hashicorp/vault` at `res-k8s:vault:version`. Values are the whole `res-k8s:vault` dict, so `nodes`, `policies`, and `version` are sent to the chart as well. `--set image.tag=latest` wins over that dict. The values file is kept. Helm waits, 300s.
 
-## Token handling
+`global.namespace`, `version`, and `nodes` are required. A missing key fails the render.
 
-The root token lives only in the `vault-init` k8s Secret. States and modules
-fetch it at runtime via `kinetic_vault.get_root_token()` - no plaintext token
-is stored in pillar or rendered into state files.
+## Configure
 
-## Required pillar (summarized)
+Address defaults to `k8s://<namespace>/vault:8200`. Override with `res-k8s:vault:addr`. The token is read at runtime from Secret `vault-init`. It is not rendered into the state.
+
+1. ServiceAccount `res-k8s:vault:auth_sa`, default `rook-vault-auth`.
+2. ClusterRoleBinding `vault-tokenreview-binding` to `system:auth-delegator` for that account. `clusterrolebinding_present` only accepts ServiceAccount subjects.
+3. Long-lived token Secret `<sa>-token`. Kubernetes 1.24+ does not create that automatically.
+4. Enables the `kubernetes` auth method and configures it from that token Secret.
+5. Mounts a kv engine at `rook`. The state sets type `kv`. The encryption doc and the CSI config assume KV v2. The state does not pass `options.version=2`. If the mount comes up as v1, the CSI paths `rook/data/ceph-csi/*` do not match.
+6. Writes policy `rook` from `res-k8s:vault:policies:rook`.
+7. Kubernetes auth role named the namespace (usually `rook-ceph`). Bound accounts `rook-ceph-system` and `rook-ceph-osd`, policy `rook`, TTL 1440h.
+8. Role `rook-ceph-csi`, bound to `rook-ceph-rbd-csi-ceph-com-ctrlplugin-sa` and `rook-ceph-rbd-csi-ceph-com-nodeplugin-sa`. Same policy and TTL. The KMS ConfigMap in `formulas/common/k8s-rook/pools.sls` uses this role name.
+9. Policy `admin` from `res-k8s:vault:policies:admin`, AppRole `admin` (TTL 1h, max 4h), and Secret `vault-admin-approle` with the role id and secret id. The secret id is not printed.
+
+The role accounts and the CSI account names are fixed. A chart that names those ServiceAccounts differently will not match.
+
+## Orchestration
+
+```bash
+salt-run state.orchestrate orch.k8s-rook-vault pillar='{"k8s": "<minion>"}'
+```
+
+1. `install.sls`.
+2. Waits up to 300s for a pod labeled `app.kubernetes.io/name=vault` in `rook-ceph` to be `Running`. The namespace is hardcoded. A different `global.namespace` makes this wait look in the wrong namespace.
+3. `kinetic_vault.initialize` against `k8s://rook-ceph/vault:8200`, storing the root token and recovery keys in Secret `vault-init`. Also hardcoded to `rook-ceph`.
+4. `configure.sls`.
+5. `kinetic_vault.status`. Initialized and unsealed. It does not check the CSI role.
+
+The wait accepts any Running pod with that label. It does not wait for all replicas, and it does not wait for Vault to listen on 8200. Initialize can run against a pod that is Running and not yet serving.
+
+## Pillar
 
 ```yaml
 res-k8s:
   vault:
-    version: <chart version>
-    nodes:            # Raft pod names, used for the transport cert SANs
+    version: 0.28.0
+    addr: k8s://rook-ceph/vault:8200    # optional
+    auth_sa: rook-vault-auth            # optional
+    nodes:
       - vault-0
       - vault-1
       - vault-2
     global:
       namespace: rook-ceph
-    # addr: https://vault.rook-ceph.svc:8200   (optional override)
-    # auth_sa: rook-vault-auth                 (optional override)
-    # ... helm chart values (HA raft config, Azure Key Vault seal, TLS) ...
     policies:
       rook: |
-        path "rook/data/*" {
-          capabilities = ["create", "read", "update", "delete", "list"]
-        }
-        path "rook/metadata/*" {
-          capabilities = ["list", "read", "delete", "update"]
-        }
-        path "rook/data/ceph-csi/*" {
-          capabilities = ["create", "read", "update", "delete", "list"]
-        }
-        path "rook/metadata/ceph-csi/*" {
-          capabilities = ["list", "read", "delete", "update"]
-        }
-        path "sys/mounts" {
-          capabilities = ["read"]
-        }
-        path "sys/internal/ui/mounts/*" {
-          capabilities = ["read"]
-        }
+        path "rook/data/*" { capabilities = ["create", "read", "update", "delete", "list"] }
       admin: |
-        path "*" {
-          capabilities = ["create", "read", "update", "delete", "list", "sudo"]
-        }
+        path "*" { capabilities = ["create", "read", "update", "delete", "list", "sudo"] }
+    # chart values are the rest of this dict: HA, raft, seal
 ```
 
-The Helm values under `res-k8s:vault` also carry the Vault server HA/Raft
-configuration and the `azurekeyvault` seal stanza; see the chart values file
-kept by `helm_release_present` (`keep_values_file: True`) for the rendered
-result.
-
-## Deprecated
-
-`scripts/vault.sh` (imperative kubectl-exec configuration) is deprecated and
-has been replaced by the `vault.*` states in `configure.sls`. It is kept for
-reference only.
-
----
-
-Last updated: July 2025
+The CSI policy paths in the encryption report (`rook/data/ceph-csi/*`, `rook/metadata/*`) belong in `policies.rook`. This formula does not ship a policy. A pillar policy that omits those paths leaves the CSI role unable to write passphrases.

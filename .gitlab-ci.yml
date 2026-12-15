@@ -1,3 +1,6 @@
+include:
+  - local: .gitlab/formula-docs.yml
+
 image: python:slim
 
 stages:
@@ -29,6 +32,7 @@ pylint:
       - _states/**/*
 
 ingest-docs:
+  extends: .formula-docs
   stage: ingest
   # curlimages/curl is Alpine and has no apt-get. This job installs with apt.
   image: docker.io/debian:bookworm-slim
@@ -37,10 +41,6 @@ ingest-docs:
   resource_group: rag-docs-ingest
   variables:
     GIT_DEPTH: "0"
-  rules:
-    - if: '$CI_COMMIT_BRANCH == "on-prem-dev"'
-      changes:
-        - docs/**/*
   before_script:
     - apt-get update
     - apt-get install -y --no-install-recommends curl ca-certificates findutils git
@@ -57,7 +57,25 @@ ingest-docs:
         exit 1
       fi
       find docs -type f -name '*.md' -print0 | sort -z > "$list"
-      echo "Found $(tr -cd '\0' < "$list" | wc -c) markdown files under docs/"
+      # FORMULA_DOCS is the path list in .gitlab/formula-docs.yml.
+      printf '%s\n' "${FORMULA_DOCS:-}" > /tmp/formula-docs.txt
+      missing=0
+      while IFS= read -r f || [ -n "$f" ]; do
+        f=$(printf '%s' "$f" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+        case "$f" in
+          ''|\#*) continue ;;
+        esac
+        if [ ! -f "$f" ]; then
+          echo "listed formula doc is missing: ${f}"
+          missing=1
+          continue
+        fi
+        printf '%s\0' "$f" >> "$list"
+      done < /tmp/formula-docs.txt
+      if [ "$missing" -ne 0 ]; then
+        exit 1
+      fi
+      echo "Found $(tr -cd '\0' < "$list" | wc -c) markdown files (docs/ plus formula docs)"
       # One POST per file. A single multipart body with repeated files=
       # fields is stored as only the first part.
       count=0
