@@ -1,0 +1,56 @@
+# Formula docs the ingest job uploads in addition to docs/.
+# The path list lives only here. .gitlab-ci.yml includes this file.
+# A new formula README is not uploaded until it is added below.
+.formula-docs:
+  variables:
+    FORMULA_DOCS: |
+      formulas/bind/README.md
+      formulas/bmo/README.md
+      formulas/cinder/README.md
+      formulas/controller/README.md
+      formulas/glance/README.md
+      formulas/guacamole/README.md
+      formulas/heat/README.md
+      formulas/horizon/README.md
+      formulas/keycloak/README.md
+      formulas/keystone/README.md
+      formulas/neutron/README.md
+      formulas/nova/README.md
+      formulas/osh-endpoints/README.md
+      formulas/osh-fluentbit/README.md
+      formulas/osh-fluentd/README.md
+      formulas/osh-helm-repos/README.md
+      formulas/osh-libvirt/README.md
+      formulas/osh-mariadb/README.md
+      formulas/osh-memcached/README.md
+      formulas/osh-openvswitch/README.md
+      formulas/osh-placement/README.md
+      formulas/osh-rabbitmq/README.md
+      formulas/osh-rook-adapter/README.md
+      formulas/runai/README.md
+      formulas/swift/README.md
+      formulas/common/helm/README.md
+      formulas/common/k8s/README.md
+      formulas/common/k8s-certmanager/README.md
+      formulas/common/k8s-cilium/README.md
+      formulas/common/k8s-cnpg/README.md
+      formulas/common/k8s-efk/README.md
+      formulas/common/k8s-gpu-operator/README.md
+      formulas/common/k8s-ingress-controller/README.md
+      formulas/common/k8s-knative/README.md
+      formulas/common/k8s-mariadb/README.md
+      formulas/common/k8s-multus/README.md
+      formulas/common/k8s-rook/README.md
+      formulas/common/k8s-rook/at-rest-encryption.md
+      formulas/common/k8s-vault/README.md
+      formulas/common/ldap/README.md
+      formulas/common/ldapadmin/README.md
+      formulas/common/nftables/README.md
+      formulas/common/vbmc/README.md
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "on-prem-dev"'
+      changes:
+        - docs/**/*
+        - .gitlab/formula-docs.yml
+        - formulas/**/README.md
+        - formulas/**/at-rest-encryption.md

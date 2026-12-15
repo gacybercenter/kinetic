@@ -72,36 +72,32 @@ path "rook/metadata/ceph-csi/*" {
 ```
 
 ### 3.3 Ceph-CSI KMS ConfigMap
-`rook-ceph-csi-kms-config` contains:
+`formulas/common/k8s-rook/pools.sls` writes ConfigMap `csi-kms-connection-details` in namespace `rook-ceph`. The Salt state name is `rook-ceph-csi-kms-config`. That is not the object name. Data key `vault-kms` is a JSON object, not a string.
+
 ```json
 {
-  "vault-kms": {
-    "encryptionKMSType": "vault",
-    "vaultAddress": "https://vault.rook-ceph.svc:8200",
-    "vaultAuthPath": "/v1/auth/kubernetes/login",
-    "vaultRole": "rook-ceph-csi",
-    "vaultBackend": "kv-v2",
-    "vaultBackendPath": "rook",
-    "vaultPassphrasePath": "ceph-csi/",
-    "vaultDestroyKeys": "true",
-    "vaultCAVerify": "false"
-  }
+  "encryptionKMSType": "vault",
+  "vaultAddress": "https://vault.rook-ceph.svc:8200",
+  "vaultAuthPath": "/v1/auth/kubernetes/login",
+  "vaultRole": "rook-ceph-csi",
+  "vaultBackend": "kv-v2",
+  "vaultBackendPath": "rook",
+  "vaultPassphrasePath": "ceph-csi/",
+  "vaultDestroyKeys": "true",
+  "vaultCAVerify": "false"
 }
 ```
 
 ### 3.4 StorageClass
+The encrypted class is `res-k8s:rook:encrypted_rbd_pool:class`. `pools.sls` copies `name`, `provisioner`, `parameters`, reclaim policy, binding mode, and expansion from that pillar. It does not hardcode the class name or the encryption parameters. Those have to be in the pillar, or the class is created without encryption.
+
 ```yaml
-apiVersion: storage.k8s.io/v1
-kind: StorageClass
-metadata:
-  name: rook-ceph-block-encrypted
 parameters:
   encrypted: "true"
-  encryptionKMSID: "vault-kms"
-  # ... standard RBD parameters
+  encryptionKMSID: vault-kms
 ```
 
-Operator setting: `CSI_ENABLE_ENCRYPTION: "true"`
+`encryptionKMSID` has to match the ConfigMap data key `vault-kms`. `CSI_ENABLE_ENCRYPTION` is not set by this formula. If the CSI operator still requires it, it belongs in `res-k8s:rook:csi_operator` or `res-k8s:rook:csi_drivers`.
 
 ---
 
@@ -148,7 +144,7 @@ cryptsetup luksDump /dev/rbdX
 | Artifact | Location / Command |
 |----------|--------------------|
 | StorageClass YAML | `rook-ceph-block-encrypted` |
-| KMS ConfigMap | `rook-ceph-csi-kms-config` |
+| KMS ConfigMap | `csi-kms-connection-details` in `rook-ceph` |
 | Vault policy | `vault policy read rook` |
 | Vault roles | `vault read auth/kubernetes/role/rook-ceph-csi` |
 | Test PVC + Pod | `encrypted-proof-pvc` / `encryption-test-pod` |

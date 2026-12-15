@@ -1,225 +1,57 @@
 # k8s-rook Formula
 
-This formula installs and configures **Rook Ceph** using direct `CephCluster` CRD management instead of the Helm `rook-ceph-cluster` chart. It provides a clean, pillar-driven approach with high-level parameters.
+Installs the Rook operator, the Ceph CSI operator, a `CephCluster`, the CSI drivers, two RBD pools, and the matching StorageClasses. The cluster is a `CephCluster` CR, not the `rook-ceph-cluster` Helm chart. `cluster_old.sls` is the previous path and is unused.
 
-## Orchestration Architecture
+`init.sls` includes `configure.sls` only. The cluster and the pools are separate applies. At-rest encryption is `at-rest-encryption.md`.
 
-The deployment is now split into two phases for better reliability:
+## What configure does
 
-### 1. `orch/k8s-rook-cluster.sls`
-- Node labeling and tainting
-- CephCluster installation via `rook.ceph_cluster_present`
-- **Health check**: Runs `kubectl rook-ceph ceph status` and waits for `HEALTH_OK`
-- Only proceeds to pool creation once Ceph is healthy
+1. Adds repo `rook-release` at `https://charts.rook.io/release` and repo `ceph-csi-operator` at `https://ceph.github.io/ceph-csi-operator`.
+2. Installs release `rook-ceph` from `rook-release/rook-ceph` in `res-k8s:rook:namespace`. Values are `res-k8s:rook:operator`. Helm waits, 300s.
+3. Installs release `ceph-csi-operator` from `ceph-csi-operator/ceph-csi-operator` in the same namespace. Values are `res-k8s:rook:csi_operator`. The CSI release does not require the Rook release.
 
-### 2. `orch/k8s-rook-pools.sls`
-- Creates CephBlockPool(s)
-- Creates corresponding StorageClass(es)
-- Only runs after the health check passes
-# k8s-rook Formula
+Neither release includes the Helm binary install. `cluster.sls` does. A minion without `/usr/local/bin/helm` fails the repo add.
 
-This formula installs and configures **Rook Ceph** using direct `CephCluster` CRD management. The orchestration has been split into two phases for better reliability and to ensure pools are only created after Ceph reports `HEALTH_OK`.
+## Cluster
 
-## Orchestration Architecture
+`cluster.sls` includes the Helm binary install and creates one `CephCluster` named `rook-ceph`. These fields are fixed in the state, not read from pillar: `only_apply_osd_placement: true`, `metadata_device: nvme1n1`, dashboard on, monitoring off, toolbox on.
 
-The deployment is now split into two orchestration files:
+Pillar keys the state reads with `pillar['res-k8s']['rook']`:
 
-### 1. `orch/k8s-rook-cluster.sls`
-- Assigns node labels and taints (`rook-node`, `rook-osd-node`)
-- Installs the Rook Operator and CephCluster via `rook.ceph_cluster_present`
-- **Health Check**: Runs `kubectl rook-ceph ceph status` and waits for `HEALTH_OK`
-- Uses retry logic (30 attempts, 10s intervals, 5 minutes total)
-- Only proceeds to pool creation once Ceph is healthy
+| argument | pillar |
+| --- | --- |
+| namespace | `namespace` |
+| ceph image | `ceph_image` |
+| use all nodes / devices | `use_all_nodes`, `use_all_devices` |
+| device filter | `device_filter` |
+| resources | `resources` |
+| placement | `placement`, via `placement_pillar: res-k8s:rook:placement` |
+| network | `cluster.network.provider` and `cluster.network.addressRanges.public` / `cluster` |
 
-### 2. `orch/k8s-rook-pools.sls`
-- Creates CephBlockPool(s) via `rook.ceph_blockpool_present`
-- Creates corresponding StorageClass(es) via `rook.storageclass_present`
-- Only runs after the health check in the cluster orchestration passes
+A missing key fails the render. The README that used to live here called the image key `ceph_version` and put network under `network.public`. The state uses `ceph_image` and `cluster.network.addressRanges`.
 
-Run with:
-```bash
-salt-run state.orch k8s-rook-cluster
-```
+## Pools
 
-## Current Features
+`pools.sls` writes ConfigMap `csi-kms-connection-details` in namespace `rook-ceph`. The object name argument is `rook-ceph-csi-kms-config`. The ConfigMap name is `csi-kms-connection-details`. Key `vault-kms` is a JSON object, not a string. Address `https://vault.rook-ceph.svc:8200`, role `rook-ceph-csi`, KV v2 mount `rook`, passphrase path `ceph-csi/`, `vaultDestroyKeys` true, `vaultCAVerify` false.
 
-The `rook.ceph_cluster_present` state supports:
+Then:
 
-- **Storage Configuration**: `use_all_nodes`, `use_all_devices`, `device_filter`, `metadata_device`, `only_apply_osd_placement`
-- **Resource Configuration**: Per-daemon limits/requests via `resources` or `resources_pillar`
-- **Network Configuration**: Both `host` (with `addressRanges`) and `multus` (with `namespace/nadname` format)
-- **Placement Configuration**: Full Rook placement support via `placement` or `placement_pillar`
-- **CephBlockPool & StorageClass**: Dedicated states for RBD pools and StorageClasses
-- **Smart Behaviors**: `node`→`all` mapping, automatic Multus formatting, sensible defaults
+1. Release `ceph-csi-drivers` from `ceph-csi-operator/ceph-csi-drivers`, values `res-k8s:rook:csi_drivers`. Requires the KMS ConfigMap.
+2. `CephBlockPool` from `res-k8s:rook:rbd_pool`. Namespace hardcoded `rook-ceph`. Failure domain `host`, size 3. Those two are not read from the pool spec.
+3. StorageClass from `rbd_pool.class`.
+4. The same pair from `res-k8s:rook:encrypted_rbd_pool`. Encryption is whatever that class's `parameters` say (`encrypted`, `encryptionKMSID`). This file does not set them.
 
-## Pillar Structure
+Both pools wait on the CSI drivers. The encrypted pool does not wait on the plain pool. Pools do not wait on the cluster health. There is no `HEALTH_OK` check in this formula or in the orchestration.
 
-### Complete Example (`res-k8s:rook`)
-
-```yaml
-res-k8s:
-  rook:
-    namespace: rook-ceph
-    ceph_version: quay.io/ceph/ceph:v18.2.4
-
-    # Storage configuration
-    use_all_nodes: true
-    use_all_devices: false
-    device_filter: "^sd."                    # or "nvme.*"
-    metadata_device: "md0"                   # dedicated metadata device
-    only_apply_osd_placement: false
-
-    # Resource limits per daemon (mon, mgr, osd, etc.)
-    resources:
-      mon:
-        limits:
-          cpu: "2"
-          memory: "2Gi"
-        requests:
-          cpu: "1"
-          memory: "512Mi"
-      mgr:
-        limits:
-          cpu: "2"
-          memory: "4Gi"
-        requests:
-          cpu: "500m"
-          memory: "1Gi"
-      osd:
-        limits:
-          cpu: "4"
-          memory: "8Gi"
-        requests:
-          cpu: "2"
-          memory: "4Gi"
-
-    # Network configuration
-    network:
-      provider: host
-      public:
-        - "10.150.2.0/24"
-        - "10.150.3.0/24"
-      cluster:
-        - "10.150.4.0/24"
-
-    # RBD Pool and StorageClass configuration
-    rbd_pool:
-      pool:
-        name: general
-        spec:
-          failureDomain: host
-          replicated:
-            size: 3
-      class:
-        name: rook-ceph-block
-        provisioner: rook-ceph.rbd.csi.ceph.com
-        parameters:
-          pool: general
-          imageFormat: "2"
-          imageFeatures: layering,fast-diff,object-map,deep-flatten,exclusive-lock
-          csi.storage.k8s.io/provisioner-secret-name: rook-csi-rbd-provisioner
-          csi.storage.k8s.io/provisioner-secret-namespace: rook-ceph
-          csi.storage.k8s.io/controller-expand-secret-name: rook-csi-rbd-provisioner
-          csi.storage.k8s.io/controller-expand-secret-namespace: rook-ceph
-          csi.storage.k8s.io/controller-publish-secret-name: rook-csi-rbd-provisioner
-          csi.storage.k8s.io/controller-publish-secret-namespace: rook-ceph
-          csi.storage.k8s.io/node-stage-secret-name: rook-csi-rbd-node
-          csi.storage.k8s.io/node-stage-secret-namespace: rook-ceph
-          csi.storage.k8s.io/node-publish-secret-name: rook-csi-rbd-node
-          csi.storage.k8s.io/node-publish-secret-namespace: rook-ceph
-          csi.storage.k8s.io/fstype: ext4
-          clusterID: rook-ceph
-        reclaimPolicy: Delete
-        volumeBindingMode: Immediate
-        allowVolumeExpansion: true
-
-# Placement configuration (highly recommended)
-rook:
-  placement:
-    node:                                 # Gets mapped to 'all' automatically
-      nodeAffinity:
-        requiredDuringSchedulingIgnoredDuringExecution:
-          nodeSelectorTerms:
-          - matchExpressions:
-            - key: ceph-type
-              operator: In
-              values:
-              - storage
-      tolerations:
-      - key: node-role.kubernetes.io/rook-node
-        operator: Exists
-        effect: NoSchedule
-
-    mgr:
-      nodeAffinity:
-        requiredDuringSchedulingIgnoredDuringExecution:
-          nodeSelectorTerms:
-          - matchExpressions:
-            - key: ceph-type
-              operator: In
-              values:
-              - mon
-
-    osd:
-      nodeAffinity:
-        requiredDuringSchedulingIgnoredDuringExecution:
-          nodeSelectorTerms:
-          - matchExpressions:
-            - key: ceph-type
-              operator: In
-              values:
-              - osd
-```
-
-## Orchestration Usage
-
-### Full Deployment
+## Orchestration
 
 ```bash
-salt-run state.orch k8s-rook-cluster
+salt-run state.orchestrate orch.k8s-rook-cluster pillar='{"k8s": "<minion>"}'
+salt-run state.orchestrate orch.k8s-rook-pools pillar='{"k8s": "<minion>"}'
 ```
 
-This runs:
-1. Node labeling and tainting
-2. CephCluster installation
-3. Health check (`kubectl rook-ceph ceph status`)
-4. Pool and StorageClass creation (only if HEALTH_OK)
+`orch.k8s-rook-cluster` labels nodes matching `rook-rsc` with `role=rook-node` and `node-role.kubernetes.io/rook-node`, taints that key `NoSchedule`, labels nodes matching `storage` with `node-role.kubernetes.io/rook-osd-node` and `ceph-type=osd`, taints the OSD key, then applies `cluster.sls`. It does not apply the operator. Apply `formulas.common.k8s-rook` first, or the `CephCluster` CRD is missing.
 
-### Pools Only (after cluster is healthy)
+`orch.k8s-rook-pools` applies `pools.sls` only. It does not require the cluster orchestration and does not check `ceph status`. `salt-run state.orch` is not the command. The runner command is `state.orchestrate`.
 
-```bash
-salt-run state.orch k8s-rook-pools
-```
-
-## Module Architecture
-
-### Core States
-
-- `rook.ceph_cluster_present()` - Creates and manages `CephCluster`
-- `rook.ceph_blockpool_present()` - Creates `CephBlockPool` CRs
-- `rook.storageclass_present()` - Creates Kubernetes StorageClasses with proper CSI parameters including `clusterID`
-
-### Smart Behaviors
-
-1. **`node` → `all` mapping** in placement configuration
-2. **Automatic Multus formatting** (`public` becomes `default/public`)
-3. **Health verification** before pool creation using your kubectl plugin
-4. **Pillar-driven configuration** for all components
-
-## Key Files
-
-- `formulas/common/k8s-rook/cluster.sls` - CephCluster installation
-- `formulas/common/k8s-rook/pools.sls` - Pool and StorageClass creation
-- `orch/k8s-rook-cluster.sls` - Main orchestration with health check
-- `orch/k8s-rook-pools.sls` - Pool orchestration (run after HEALTH_OK)
-- `_modules/kinetic-rook.py` - Execution module with all Ceph states
-- `_states/rook.py` - State wrappers
-
-## Related Documentation
-
-- [Rook CephCluster CRD](https://rook.io/docs/rook/v1.20/CRDs/Cluster/ceph-cluster-crd/)
-- [Rook Storage Configuration](https://rook.io/docs/rook/v1.20/CRDs/Cluster/ceph-cluster-crd/#storage-configuration)
-- [Rook Placement Configuration](https://rook.io/docs/rook/v1.20/CRDs/Cluster/ceph-cluster-crd/#placement-example)
-- [Rook Network Providers](https://rook.io/docs/rook/v1.20/CRDs/Cluster/network-providers/)
-
-**Last updated**: July 2025
+The command is wrong, and so is the claim that the cluster orchestration installs the operator, waits for `HEALTH_OK` (30 tries, 10s, 5 minutes), and then creates pools. Those states are not in the files.
