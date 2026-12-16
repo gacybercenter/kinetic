@@ -295,11 +295,14 @@ ensure_services_acls:
 # or modify is hashed with olcPasswordHash. Without it, ldap.user_present
 # stores the pillar password verbatim. A value that already has a scheme
 # prefix is left alone.
+# olcPasswordHash is not an attribute of the mdb database. slapd keeps it
+# on the frontend entry. Setting it on olcDatabase={2}mdb is an object
+# class violation.
 ensure_password_hash:
   ldap.password_hash_present:
     - name: ldap_password_hash
     - spec_name: ldap_config_admin_connection
-    - database_dn: "{{ ldap_database_dn }}"
+    - database_dn: "olcDatabase={-1}frontend,cn=config"
     - scheme: "{SSHA512}"
     - require:
       - ldap: ensure_ldap_config_admin_connect_spec
