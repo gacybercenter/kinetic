@@ -91,7 +91,6 @@
 {% set uid_to_dn = {} %}
 {% for user in ldap_users if not user['missing'] %}
 {% do uid_to_dn.update({user['uid']: "cn=" ~ user['cn'] ~ "," ~ users_base_dn}) %}
-{% do uid_to_state.update({user['uid']: "ldap_user_" ~ user['uid']}) %}
 {% endfor %}
 
 {# Map cn -> group DN, and flatten member_groups to user uids. A child
