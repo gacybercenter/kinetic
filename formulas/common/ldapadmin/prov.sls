@@ -290,9 +290,20 @@ ensure_services_acls:
       - ldap: ensure_ldap_ous
 
 # ppolicy overlay is required for pwdPolicySubentry on service accounts to
-# take effect. Not set as olcPPolicyDefault - that would apply to every
-# entry in the database, including human users. Service accounts are bound
-# to cn=service via pwdPolicySubentry instead.
+# take effect. Not set as olcPPolicyDefault - that would apply policy checks
+# to every entry. HashCleartext is separate: a cleartext userPassword on add
+# or modify is hashed with olcPasswordHash. Without it, ldap.user_present
+# stores the pillar password verbatim. A value that already has a scheme
+# prefix is left alone.
+ensure_password_hash:
+  ldap.password_hash_present:
+    - name: ldap_password_hash
+    - spec_name: ldap_config_admin_connection
+    - database_dn: "{{ ldap_database_dn }}"
+    - scheme: "{SSHA512}"
+    - require:
+      - ldap: ensure_ldap_config_admin_connect_spec
+
 ensure_ppolicy_overlay:
   ldap.overlay_present:
     - name: ldap_ppolicy_overlay
@@ -306,9 +317,10 @@ ensure_ppolicy_overlay:
             - olcOverlayConfig
             - olcPPolicyConfig
           olcOverlay: ppolicy
-          olcPPolicyHashCleartext: "FALSE"
+          olcPPolicyHashCleartext: "TRUE"
           olcPPolicyUseLockout: "FALSE"
     - require:
+      - ldap: ensure_password_hash
       - ldap: ensure_ldap_config_admin_connect_spec
 
 ensure_policies_ou:
@@ -377,6 +389,8 @@ ldap_user_{{ user['uid'] }}:
     - require:
       - ldap: ensure_ldap_connect_spec
       - ldap: ensure_ldap_ous
+      - ldap: ensure_password_hash
+      - ldap: ensure_ppolicy_overlay
 
 {% if user.get('kubernetes') %}
 {{ k8s_rbac_for('user', user['uid'], user['kubernetes'], 'users', 'ldap_user_' ~ user['uid']) }}
@@ -407,6 +421,8 @@ ldap_service_{{ service_cn }}:
       - ldap: ensure_ldap_connect_spec
       - ldap: ensure_ldap_ous
       - ldap: ensure_service_pwd_policy
+      - ldap: ensure_password_hash
+      - ldap: ensure_ppolicy_overlay
 
 {% if service.get('kubernetes') %}
 {{ k8s_rbac_for('service', service_cn, service['kubernetes'], 'users', 'ldap_service_' ~ service_cn) }}

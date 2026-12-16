@@ -959,6 +959,32 @@ def module_present(
     return ret
 
 
+def password_hash_present(name, spec_name, database_dn, scheme="{SSHA512}"):
+    """
+    Ensure olcPasswordHash is set on an existing cn=config database DN.
+
+    Does not create the database. ppolicy uses this scheme when
+    olcPPolicyHashCleartext is TRUE and a write sends a cleartext userPassword.
+    """
+    ret = {"name": name, "result": False, "comment": "", "changes": {}}
+    exists = __salt__["ldap_utils.root_dn_exists"](spec_name, database_dn)
+    comment = exists.get("comment", "") if isinstance(exists, dict) else ""
+    if (
+        not isinstance(exists, dict)
+        or not exists.get("result")
+        or "does not exist" in comment
+    ):
+        ret["comment"] = comment or f"Database DN {database_dn} does not exist"
+        return ret
+    update = __salt__["ldap_utils.update_root_dn"](
+        spec_name, database_dn, {"olcPasswordHash": scheme}
+    )
+    ret["result"] = bool(update.get("result"))
+    ret["comment"] = update.get("comment", "")
+    ret["changes"] = update.get("changes", {})
+    return ret
+
+
 def overlay_present(name, spec_name, database_dn, overlays=None, connection_dict=None):
     """
     Ensure that specified overlays are configured for a specific database in the LDAP directory.
