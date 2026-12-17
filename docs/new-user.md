@@ -76,21 +76,47 @@ Passwords and client secrets in kinetic-pillar are GPG-encrypted (`#!yaml|gpg`).
 
 ## Account Deletion and Access Revocation
 
-Removing the pillar entry and re-applying does not delete the account. `formulas/common/ldapadmin/prov.sls` has `user_present` only. There is no `user_absent` state. Keycloak realm `rsc` will keep authenticating the LDAP entry until the entry is locked or deleted.
+Do not only delete the user in the Keycloak admin console. The account lives in LDAP. The next full sync, or a direct LDAP bind, still authenticates them. Guacamole and Horizon both use that login.
 
-Disabling or deleting the user only in the Keycloak admin console does not revoke access. The account lives in LDAP. The next full sync, or a direct LDAP bind, still authenticates them. Guacamole and Horizon both go through that Keycloak login.
+Do not only remove the entry from `ldap:users`. `prov.sls` has no `user_absent` state. The DN stays, and realm `rsc` keeps authenticating it.
 
-1. Remove the `uid` from every `ldap:groups[].members` list, including `admins` if the person has a `psa-*` account. Remove a direct entry on `os-enabled` if you added one.
-2. Re-run `orch.k8s-auth-sync`. That updates LDAP group membership. Keystone reads those groups live, so OpenStack role grants through those groups stop. Kubernetes group bindings stay on the group. They stop applying to this person once the token no longer has the group, which follows the LDAP change after the Keycloak sync.
-3. If the user entry itself has a `kubernetes:` key, Salt does not delete that RoleBinding when you remove the key. Delete the binding. A namespace binding is named `<uid>-<role>-binding`. A cluster binding is named `<uid>-<role>-clusterbinding`.
-4. Lock or delete the LDAP entry `cn=<uid>,ou=users,dc=rsc,dc=gacyberrange,dc=org`. This is the step that stops Keycloak and Guacamole login. Salt will not do it. Until this entry is gone or its password is locked, realm `rsc` can still authenticate the user.
-5. After the LDAP entry is gone, disable any cached user still listed in Keycloak realm `rsc` at `https://keycloak.rsc.gacyberrange.org`. That cache is not the source of truth. Do this only after step 4.
-6. Run:ai realm `runai` may still have an imported user from the first `RSC Login`. This procedure does not delete it. Disable that imported user in the Run:ai Keycloak if that access must end.
+Revocation is `ldap:deprov` in the same file, `environment/ldap-users.sls`. A listed uid is locked even if it is still under `ldap:users`. `ldap:deprov` wins.
+
+```yaml
+ldap:
+  deprov:
+    - jsmith
+    - uid: mdanielson
+      cn: "Mark Danielson"
+```
+
+1. Add the uid. `cn` defaults to the matching `ldap:users` entry, then to the uid. Set `cn` when it differs and the account is no longer in `ldap:users`. The lock writes `cn=<cn>,ou=users,dc=rsc,dc=gacyberrange,dc=org`. The wrong `cn` locks nothing.
+2. You do not have to remove the uid from `members` by hand. The apply drops every `ldap:deprov` uid from managed groups before those groups are written, and removes that DN from every `groupOfNames` under `ou=groups`, including groups that are not in pillar.
+3. Apply:
+
+   ```bash
+   salt-run state.orchestrate orch.k8s-auth-sync pillar='{"k8s": "master-rsc-0"}'
+   ```
+
+   That run does all of the following:
+
+   - Sets `userPassword` to `{CRYPT}!`. No bind matches that value. A missing DN is success, not a failure.
+   - Removes the uid from LDAP groups, so Keystone no longer sees them in `os-enabled` or a project group.
+   - Removes Kubernetes `User` subjects with that uid from RoleBindings and ClusterRoleBindings. A Group subject with the same name is left alone.
+   - After the LDAP full sync, calls `POST /admin/realms/<realm>/users/{id}/logout` for every realm in `ldap:realms`. That drops Keycloak sessions and refresh tokens and sets `notBefore`. A uid Keycloak has never imported is success.
+
+4. Confirm `userPassword` on that DN is `{CRYPT}!`, and the uid is gone from `member` on `admins`, `os-enabled`, and any project group.
+5. Confirm realm `rsc` login as that uid fails.
+6. Run:ai realm `runai` is not logged out and is not deleted. If that person used `RSC Login`, disable the imported user in the Run:ai Keycloak. This procedure does not do that.
 
 ## What this procedure does not do
 
+- It does not delete the LDAP entry. It locks it. The DN remains.
 - It does not rotate an existing LDAP password. `pass` is applied on create only.
-- It does not delete a Kubernetes binding that has been removed from pillar. Step 3 of revocation is manual.
+- It does not remove a Kubernetes binding just because its `kubernetes:` key left the pillar. User-subject bindings are removed only for a uid in `ldap:deprov`.
+- It does not delete a cached Keycloak user. Logout ends the session. The cached account remains until a later sync.
+- It does not log out realm `runai`. It does not remove offline Keycloak sessions. An access token a client checks locally still works until `exp`.
+- It does not delete Keystone tokens. There is no per-user token list. A token Keystone is asked to validate should fail once the LDAP user is locked and out of `os-enabled`. A token already accepted stays until it expires. That lifetime is 28800 seconds.
 - It does not create the Keycloak `groups` client scope. Clients name that scope. The only group protocol mapper these formulas create is on the Run:ai broker client `runai-broker`.
 - It does not grant Run:ai access. First login imports the user. An access rule is separate.
 - It does not enroll OTP in LDAP. OTP enrollment happens at the Keycloak login.

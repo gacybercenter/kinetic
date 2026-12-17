@@ -2,9 +2,9 @@
 
 ## Purpose
 
-Feature backlog for RSC platform account management. The current procedure is [NIST SP 800-171 3.1.1 – User Creation and Deletion Procedure (RSC Platform)](new-user.md). That procedure is manual where this list says a feature is missing.
+Feature backlog for RSC platform account management. The current procedure is [NIST SP 800-171 3.1.1 – User Creation and Deletion Procedure (RSC Platform)](new-user.md). Items marked implemented are done by `ldap:deprov` in `formulas/common/ldapadmin/prov.sls`. The rest are still missing.
 
-Control numbers are NIST SP 800-171 Rev 2, the numbering already used in this repo (`3.1.1`, `3.5.8`). Nothing here is implemented. Do not treat this file as a procedure.
+Control numbers are NIST SP 800-171 Rev 2, the numbering already used in this repo (`3.1.1`, `3.5.8`). Do not treat this file as a procedure.
 
 | Control | Requirement this list is aiming at |
 |---|---|
@@ -25,17 +25,21 @@ Control numbers are NIST SP 800-171 Rev 2, the numbering already used in this re
 
 **Controls:** 3.1.1
 
-**Gap:** `formulas/common/ldapadmin/prov.sls` only has `ldap.user_present`. Removing a user from `ldap:users` and applying the state leaves `cn=<uid>,ou=users,dc=rsc,dc=gacyberrange,dc=org` in place. Keycloak realm `rsc` keeps authenticating that entry. Guacamole and Horizon both use that login.
+**Status:** Implemented as a lock, not a delete.
 
-**Needed:** An `ldap.user_absent` (or a pillar flag that locks `userPassword` and sets an operational lock) driven by removal from `ldap:users`. Applying `orch.k8s-auth-sync` must be enough to stop realm `rsc` login. The current procedure tells the administrator to delete the DN by hand.
+`ldap:deprov` wins over `ldap:users`. `orch.k8s-auth-sync` sets `userPassword` to `{CRYPT}!` and removes that DN from every `groupOfNames` under `ou=groups`. A missing DN is success. Removing the user from `ldap:users` without adding them to `ldap:deprov` still leaves the DN in place, and realm `rsc` still authenticates it.
 
-### 2. Keycloak cache removal after the LDAP account is gone
+**Still missing:** `ldap.user_absent`, so the DN is actually deleted. The procedure no longer tells the administrator to lock the password by hand.
 
-**Controls:** 3.1.1
+### 2. Keycloak session revocation
 
-**Gap:** Realm `rsc` user federation does not set `removeInvalidUsers`. A full sync does not delete a cached user after the LDAP entry is gone. Disabling the user only in the Keycloak console does not survive as the source of truth.
+**Controls:** 3.1.1, 3.1.11
 
-**Needed:** After LDAP de-provision, disable or delete the cached user in realm `rsc`, including sessions. The administrator should not have to open `https://keycloak.rsc.gacyberrange.org` for revocation to stick.
+**Status:** Sessions are logged out. The cached user is not deleted.
+
+After the LDAP lock and the full sync, `prov.sls` calls `POST /admin/realms/{realm}/users/{id}/logout` for every realm in `ldap:realms`. That drops sessions and refresh tokens and sets `notBefore`. A uid Keycloak has never imported is success.
+
+**Still missing:** Deleting or disabling the cached user. Federation does not set `removeInvalidUsers`, so a full sync does not remove the account after the LDAP entry is locked or gone. Offline sessions are not removed. An access token a client validates locally still works until `exp`. Realm `runai` is not in `ldap:realms`, so it is not logged out.
 
 ### 3. Run:ai imported-user de-provisioning
 
@@ -49,9 +53,11 @@ Control numbers are NIST SP 800-171 Rev 2, the numbering already used in this re
 
 **Controls:** 3.1.1, 3.1.2, 3.1.5
 
-**Gap:** `prov.sls` creates RoleBindings and ClusterRoleBindings from `kubernetes:` on a user or group. It never deletes one. Removing `cluster_roles`, `roles`, or the whole key leaves `<uid>-<role>-binding` and `<uid>-<role>-clusterbinding` in the cluster. Group bindings are named from the group `cn`. Today `admins` is bound to `cluster-admin`.
+**Status:** User subjects are removed for `ldap:deprov` only.
 
-**Needed:** A binding absent when the pillar entry that created it is gone. Revocation must not require a separate `kubectl delete`.
+`k8s.subject_bindings_absent` strips that uid from every RoleBinding and ClusterRoleBinding where the subject kind is `User`. A binding with no subjects left is deleted. A Group subject with the same name is left alone. Group bindings such as `admins` → `cluster-admin` stay, which is correct once the uid is no longer a member.
+
+**Still missing:** Removing a binding because its `kubernetes:` key left the pillar, when that uid is not in `ldap:deprov`. `cluster_roles` or `roles` removed from a group that still exists are not deleted.
 
 ### 5. Remove OpenStack role assignments that leave the pillar
 
@@ -61,13 +67,13 @@ Control numbers are NIST SP 800-171 Rev 2, the numbering already used in this re
 
 **Needed:** `role_assignment_absent` for assignments that were created from `ldap:groups[].openstack` and are no longer in pillar. A group removed from `admins` must lose `admin` on those projects without a manual `openstack role remove`.
 
-### 6. End sessions when access is revoked
+### 6. End every session when access is revoked
 
 **Controls:** 3.1.11, 3.1.1
 
-**Gap:** Removing a uid from a group updates LDAP `member` on the next apply. Existing Keycloak sessions and Keystone tokens keep working until they expire. Keystone token expiration in this deployment is 28800 seconds. Realm `rsc` SSO idle and max lifespan are also 28800 seconds.
+**Status:** Keycloak realm sessions for a `ldap:deprov` uid are logged out. See feature 2.
 
-**Needed:** On de-provision or group removal, revoke the realm `rsc` sessions for that uid and do not wait for the 8 hour token. Horizon, Guacamole, and Run:ai all honor that session until it ends.
+**Still missing:** Keystone. Fernet tokens are not stored, so there is no per-user delete. Token expiration is 28800 seconds. A later validation should fail because the LDAP user is locked and out of `os-enabled`. A token already accepted is not pulled back. Guacamole keeps its own HTTP session after the OIDC login. Realm `runai` is a separate Keycloak and is not logged out. Group removal without `ldap:deprov` still does not end a Keycloak session.
 
 ### 7. Rotate passwords after create
 
