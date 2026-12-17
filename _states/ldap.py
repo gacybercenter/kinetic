@@ -492,6 +492,26 @@ def user_present(
             return ret
 
 
+def user_disabled(name, spec_name, user_dn, groups_base_dn):
+    """
+    Disable an LDAP account whether or not it is still in the users pillar.
+
+    Locks userPassword and removes the DN from every groupOfNames under
+    groups_base_dn. A missing entry is success.
+    """
+    ret = {"name": name, "result": False, "comment": "", "changes": {}}
+    if "ldap_utils.disable_user" not in __salt__:
+        ret["comment"] = (
+            "ldap_utils.disable_user not found. Sync modules with saltutil.sync_modules."
+        )
+        return ret
+    result = __salt__["ldap_utils.disable_user"](spec_name, user_dn, groups_base_dn)
+    ret["result"] = bool(result.get("result"))
+    ret["comment"] = result.get("comment", "")
+    ret["changes"] = result.get("changes", {})
+    return ret
+
+
 def group_present(name, spec_name, base_dn, cn, description=None, members=None):
     """
     Ensure that a single group exists in the LDAP directory, creating or updating as needed.

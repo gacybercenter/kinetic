@@ -1045,6 +1045,101 @@ def update_group(
         return ret
 
 
+def disable_user(spec_name, user_dn, groups_base_dn):
+    """
+    Stop an account from authenticating and strip it from every managed group.
+
+    Replaces userPassword with ``{CRYPT}!``. ppolicy will not rehash that
+    value because it already has a scheme prefix, and no bind can match it.
+    Removes the DN from member on groupOfNames entries under groups_base_dn.
+    A group left with no members is pointed at its own DN, which groupOfNames
+    requires. A missing user DN is success: there is nothing left to disable.
+
+    Args:
+        spec_name (str): Connection specification.
+        user_dn (str): User DN to disable.
+        groups_base_dn (str): Base to search for groupOfNames entries.
+
+    Returns:
+        dict: result, comment, and changes.
+    """
+    ret = {"result": False, "comment": "", "changes": {}}
+    locked = "{CRYPT}!"
+    try:
+        conn_result = get_connect_spec(spec_name)
+        if not conn_result["success"]:
+            ret["comment"] = conn_result["error"]
+            return ret
+        conn = conn_result["conn"]
+
+        try:
+            found = conn.search_s(
+                base=user_dn,
+                scope=ldap.SCOPE_BASE,
+                filterstr="(objectClass=*)",
+                attrlist=["userPassword"],
+            )
+        except ldap.NO_SUCH_OBJECT:
+            ret["result"] = True
+            ret["comment"] = f"User {user_dn} already absent"
+            return ret
+
+        current = []
+        if found and found[0][1]:
+            current = [
+                v.decode("utf-8") if isinstance(v, bytes) else v
+                for v in found[0][1].get("userPassword", [])
+            ]
+        if current != [locked]:
+            conn.modify_s(
+                user_dn,
+                [
+                    (
+                        ldap.MOD_REPLACE,
+                        "userPassword",
+                        [locked.encode("utf-8")],
+                    )
+                ],
+            )
+            ret["changes"]["userPassword"] = "locked"
+
+        groups = conn.search_s(
+            base=groups_base_dn,
+            scope=ldap.SCOPE_SUBTREE,
+            filterstr=f"(&(objectClass=groupOfNames)(member={user_dn}))",
+            attrlist=["member"],
+        )
+        removed = []
+        for group_dn, attrs in groups:
+            members = [
+                v.decode("utf-8") if isinstance(v, bytes) else v
+                for v in (attrs or {}).get("member", [])
+            ]
+            remaining = [member for member in members if member != user_dn]
+            if not remaining:
+                remaining = [group_dn]
+            conn.modify_s(
+                group_dn,
+                [
+                    (
+                        ldap.MOD_REPLACE,
+                        "member",
+                        [member.encode("utf-8") for member in remaining],
+                    )
+                ],
+            )
+            removed.append(group_dn)
+        if removed:
+            ret["changes"]["groups"] = removed
+
+        ret["result"] = True
+        ret["comment"] = f"User {user_dn} disabled"
+        return ret
+    except Exception as e:
+        ret["comment"] = f"Failed to disable {user_dn}: {str(e)}"
+        return ret
+
+
 def create_service_account(
     spec_name,
     service_dn,

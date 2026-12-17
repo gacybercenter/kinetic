@@ -3774,6 +3774,32 @@ def clusterrolebinding_group_present(
     return ret
 
 
+def subject_bindings_absent(name, username):
+    """
+    Remove a username from every RoleBinding and ClusterRoleBinding.
+
+    name
+        State id.
+
+    username
+        Kubernetes User subject name. Group subjects with the same name are
+        not removed.
+    """
+    ret = _state_ret(name)
+    try:
+        result = __salt__["kinetic_k8s.subject_bindings_absent"](username)
+        ret["result"] = result.get("success", False)
+        ret["comment"] = result.get("message", "Unknown error")
+        ret["changes"] = result.get("changes", {}) if result.get("updated") else {}
+    except Exception as e:
+        ret["result"] = False
+        ret["comment"] = (
+            f"Failed to remove bindings for {username}: {str(e)[:100]}..."
+        )
+        ret["changes"] = {}
+    return ret
+
+
 def clusterrolebinding_group_absent(name):
     """
     Ensure a Kubernetes ClusterRoleBinding does not exist.

@@ -1,6 +1,3 @@
-include:
-  - /formulas/keystone/configure
-
 {% set oidc = pillar.get('osh', {}).get('keystone_oidc', {}) %}
 {% set realm_domain = oidc.get('realm', 'rsc') %}
 {% set idp_name = oidc.get('idp_name', 'keycloak') %}
@@ -128,8 +125,6 @@ keystone_available:
     - cloud: {{ cloud_name }}
     - timeout: {{ health_timeout }}
     - interval: {{ health_interval }}
-    - require:
-      - k8s_helm: install_keystone
 
 # Scope the Keycloak identity provider to the existing 'rsc' domain (owned
 # by LDAP) so federated logins resolve to the LDAP users already in that
