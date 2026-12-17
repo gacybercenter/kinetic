@@ -1,6 +1,3 @@
-include:
-  - /formulas/keystone/configure
-
 {% set oidc = pillar.get('osh', {}).get('keystone_oidc', {}) %}
 {% set realm_domain = oidc.get('realm', 'rsc') %}
 {% set idp_name = oidc.get('idp_name', 'keycloak') %}
