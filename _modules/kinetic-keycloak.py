@@ -3250,3 +3250,80 @@ def ldap_federation_sync(
             "updated": False,
             "message": f"Failed to sync LDAP federation {federation_name}: {str(e)}",
         }
+
+
+def user_logout(
+    realm,
+    username,
+    keycloak_addr=DEFAULT_KEYCLOAK_ADDR,
+    token=None,
+    realm_username=None,
+    realm_password=None,
+    admin_client_id="admin-cli",
+    admin_client_secret=None,
+    namespace="keycloak",
+    secret_name="keycloak-admin",
+    verify=False,
+):
+    """Log out one realm user and drop their sessions.
+
+    Looks the account up by exact username. Federated LDAP users use the
+    LDAP uid as that username. A user Keycloak has never imported is success.
+
+    POST admin/realms/{realm}/users/{id}/logout deletes sessions and refresh
+    tokens and sets notBefore. An access token a client validates locally
+    still works until exp. Offline sessions are not removed.
+    """
+    if not username:
+        return {
+            "success": False,
+            "updated": False,
+            "message": "username is required",
+        }
+    try:
+        resolved_token = _resolve_token(
+            token, keycloak_addr, "master", realm_username, realm_password,
+            admin_client_id, admin_client_secret, namespace, secret_name, verify,
+        )
+        if not resolved_token:
+            return {
+                "success": False,
+                "updated": False,
+                "message": "Failed to obtain Keycloak admin access token",
+            }
+        headers = _auth_headers(resolved_token)
+        query = urlencode({"username": username, "exact": "true"})
+        status_code, body = _request(
+            "GET", keycloak_addr,
+            f"admin/realms/{realm}/users?{query}",
+            headers=headers, verify=verify,
+        )
+        if status_code != 200:
+            return _http_error(f"Looking up {username} in realm {realm}", status_code, body)
+        users = body if isinstance(body, list) else []
+        matched = [user for user in users if user.get("username") == username]
+        if not matched:
+            return {
+                "success": True,
+                "updated": False,
+                "message": f"User {username} is not in realm {realm}",
+            }
+        user_id = matched[0].get("id")
+        status_code, body = _request(
+            "POST", keycloak_addr,
+            f"admin/realms/{realm}/users/{user_id}/logout",
+            headers=headers, verify=verify,
+        )
+        if status_code not in (200, 204):
+            return _http_error(f"Logging out {username} in realm {realm}", status_code, body)
+        return {
+            "success": True,
+            "updated": True,
+            "message": f"Logged out {username} in realm {realm}",
+        }
+    except Exception as e:
+        return {
+            "success": False,
+            "updated": False,
+            "message": f"Failed to log out {username}: {str(e)}",
+        }

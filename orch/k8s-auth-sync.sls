@@ -4,8 +4,12 @@
 # Usage:
 #   salt-run state.orchestrate orch.k8s-auth-sync pillar='{"k8s": "master-rsc-0"}'
 #
-# This is the single command you run after changing ldap:groups[] in pillar
-# when you want both the LDAP side and the Keystone side updated together.
+# This is the single command you run after changing ldap:groups[] or
+# ldap:deprov in pillar when you want both the LDAP side and the Keystone
+# side updated together. ldap:deprov locks those accounts, removes them
+# from every group, and logs the uid out of each Keycloak realm in
+# ldap:realms. Keystone role assignments are reconciled after that.
+# Keystone tokens are not deleted.
 #
 # LDAP should remain the single source of truth for authorization wherever
 # possible - both formulas below read the exact same pillar['ldap']['groups']/
