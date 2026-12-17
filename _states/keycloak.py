@@ -1568,3 +1568,43 @@ def ldap_federation_sync(
         ret["comment"] = f"Failed to sync LDAP federation {federation_name}: {str(e)[:100]}..."
         ret["changes"] = {}
     return ret
+
+
+def user_logout(
+    name,
+    realm,
+    username,
+    keycloak_addr="k8s://keycloak/keycloak-service:8443",
+    token=None,
+    realm_username=None,
+    realm_password=None,
+    admin_client_id="admin-cli",
+    admin_client_secret=None,
+    namespace="keycloak",
+    secret_name="keycloak-admin",
+    verify=False,
+):
+    """Log out one realm user. A user Keycloak has never imported is success."""
+    ret = _state_ret(name)
+    try:
+        result = __salt__["kinetic_keycloak.user_logout"](
+            realm=realm,
+            username=username,
+            keycloak_addr=keycloak_addr,
+            token=token,
+            realm_username=realm_username,
+            realm_password=realm_password,
+            admin_client_id=admin_client_id,
+            admin_client_secret=admin_client_secret,
+            namespace=namespace,
+            secret_name=secret_name,
+            verify=verify,
+        )
+        ret["result"] = result.get("success", False)
+        ret["comment"] = result.get("message", "Unknown error")
+        ret["changes"] = {"logged_out": True} if result.get("updated") else {}
+    except Exception as e:
+        ret["result"] = False
+        ret["comment"] = f"Failed to log out {username}: {str(e)[:100]}..."
+        ret["changes"] = {}
+    return ret

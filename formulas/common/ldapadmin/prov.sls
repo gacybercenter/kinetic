@@ -28,6 +28,12 @@
 #         description: "..."         # optional
 #         pass: "..."                # required on create (userPassword);
 #                                    # never updated after that
+#     deprov:                       # wins over ldap:users. Locks the
+#                                    # account and removes it from every group.
+#       - jsmith                   # uid; cn defaults to uid
+#       - uid: mdanielson
+#         cn: "Mark Danielson"      # required when cn is not the uid and the
+#                                    # account is not in ldap:users
 #     groups:
 #       - cn: admins
 #         members: [mdanielson]      # uids; resolved to member DNs when the
@@ -87,6 +93,22 @@
 }) %}
 {% endfor %}
 
+{# ldap:deprov wins. A listed uid is not created or updated from ldap:users,
+   even when that entry is still present. cn defaults to the managed user's
+   cn, then to the uid. The DN uses cn, same as ldap.user_present. #}
+{% set deprov = [] %}
+{% set deprov_uids = [] %}
+{% for entry in pillar['ldap'].get('deprov', []) %}
+{% set entry = {'uid': entry} if entry is string else entry %}
+{% set uid = (entry.get('uid') or '') | trim %}
+{% set managed = ldap_users | selectattr('uid', 'equalto', uid) | list %}
+{% set cn = entry.get('cn') or (managed[0]['cn'] if managed else uid) %}
+{% if uid %}
+{% do deprov.append({'uid': uid, 'cn': cn, 'dn': "cn=" ~ cn ~ "," ~ users_base_dn}) %}
+{% do deprov_uids.append(uid) %}
+{% endif %}
+{% endfor %}
+
 {# Map uid -> user DN, for resolving group members that are managed here. #}
 {% set uid_to_dn = {} %}
 {% for user in ldap_users if not user['missing'] %}
@@ -107,7 +129,7 @@
 {% set flat_members = {} %}
 {% for cn, members in group_direct.items() %}
 {% set seen = [] %}
-{% for member in members %}
+{% for member in members if member not in deprov_uids %}
 {% if member not in seen %}
 {% do seen.append(member) %}
 {% endif %}
@@ -369,7 +391,9 @@ ensure_service_pwd_policy:
 # Users
 # ==========================================================================
 {% for user in ldap_users %}
-{% if user['missing'] %}
+{% if user['uid'] in deprov_uids %}
+{# Disabled below. Do not recreate or refresh this account from ldap:users. #}
+{% elif user['missing'] %}
 ldap_user_missing_{{ loop.index }}:
   test.fail_without_changes:
     - name: ldap user {{ loop.index }}
@@ -399,6 +423,29 @@ ldap_user_{{ user['uid'] }}:
 {{ k8s_rbac_for('user', user['uid'], user['kubernetes'], 'users', 'ldap_user_' ~ user['uid']) }}
 {% endif %}
 {% endif %}
+{% endfor %}
+
+# ==========================================================================
+# Deprovision. Listed uids cannot authenticate and are not group members,
+# whether or not ldap:users still contains them. A missing DN is success.
+# ==========================================================================
+{% for entry in deprov %}
+ldap_user_disabled_{{ entry['uid'] }}:
+  ldap.user_disabled:
+    - name: ldap_user_disabled_{{ entry['uid'] }}
+    - spec_name: ldap_keycloak_connection
+    - user_dn: {{ entry['dn'] | yaml_dquote }}
+    - groups_base_dn: {{ groups_base_dn }}
+    - require:
+      - ldap: ensure_ldap_connect_spec
+      - ldap: ensure_ldap_ous
+      - ldap: ensure_password_hash
+      - ldap: ensure_ppolicy_overlay
+
+k8s_user_disabled_{{ entry['uid'] }}:
+  k8s.subject_bindings_absent:
+    - name: k8s_user_disabled_{{ entry['uid'] }}
+    - username: {{ entry['uid'] | yaml_dquote }}
 {% endfor %}
 
 # ==========================================================================
@@ -499,6 +546,24 @@ ldap_group_{{ group['cn'] }}:
 {% endif %}
 {% endfor %}
 {% if kc_conn %}
+{% for entry in deprov %}
+{% for realm_name in pillar.get('ldap', {}).get('realms', {}) %}
+keycloak_user_logout_{{ realm_name }}_{{ entry['uid'] }}:
+  keycloak.user_logout:
+    - name: keycloak_user_logout_{{ realm_name }}_{{ entry['uid'] }}
+    - realm: {{ realm_name }}
+    - username: {{ entry['uid'] | yaml_dquote }}
+    - keycloak_addr: {{ kc_conn.get('keycloak_addr', 'k8s://keycloak/keycloak-service:8443') }}
+    - namespace: {{ kc_conn.get('namespace', 'keycloak') }}
+    - secret_name: {{ kc_conn.get('secret_name', 'keycloak-admin') }}
+    - verify: {{ kc_conn.get('verify', false) }}
+    - require:
+      - ldap: ldap_user_disabled_{{ entry['uid'] }}
+{%- for fed_key in pillar['ldap']['realms'][realm_name].get('user_federation', {}) %}
+      - keycloak: keycloak_ldap_sync_{{ realm_name }}_{{ fed_key }}
+{%- endfor %}
+{% endfor %}
+{% endfor %}
 {% for realm_name, realm in pillar.get('ldap', {}).get('realms', {}).items() %}
 {% for fed_key in realm.get('user_federation', {}) %}
 keycloak_ldap_sync_{{ realm_name }}_{{ fed_key }}:

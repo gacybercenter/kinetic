@@ -7566,6 +7566,94 @@ def clusterrolebinding_group_present(
         }
 
 
+def _drop_user_subject(subjects, username):
+    """
+    Remove kind=User subjects named username. Returns (changed, remaining).
+    A Group or ServiceAccount with the same name is left alone.
+    """
+    remaining = []
+    changed = False
+    for subject in subjects or []:
+        kind = getattr(subject, "kind", None) or (
+            subject.get("kind") if isinstance(subject, dict) else None
+        )
+        subject_name = getattr(subject, "name", None) or (
+            subject.get("name") if isinstance(subject, dict) else None
+        )
+        if kind == "User" and subject_name == username:
+            changed = True
+            continue
+        remaining.append(subject)
+    return changed, remaining
+
+
+def subject_bindings_absent(username):
+    """
+    Remove a username from every RoleBinding and ClusterRoleBinding.
+
+    Only kind=User subjects are removed. A binding with no subjects left is
+    deleted. Shared bindings are replaced without that user.
+
+    Args:
+        username (str): Kubernetes user name, which is the LDAP uid.
+
+    Returns:
+        dict: success, updated, message, and changes.
+    """
+    try:
+        _load_k8s_config()
+        rbac_api = client.RbacAuthorizationV1Api()
+        removed = []
+
+        for binding in rbac_api.list_cluster_role_binding().items:
+            changed, remaining = _drop_user_subject(binding.subjects, username)
+            if not changed:
+                continue
+            if not remaining:
+                rbac_api.delete_cluster_role_binding(name=binding.metadata.name)
+                removed.append(binding.metadata.name)
+                continue
+            binding.subjects = remaining
+            rbac_api.replace_cluster_role_binding(
+                name=binding.metadata.name, body=binding
+            )
+            removed.append(binding.metadata.name)
+
+        for binding in rbac_api.list_role_binding_for_all_namespaces().items:
+            changed, remaining = _drop_user_subject(binding.subjects, username)
+            if not changed:
+                continue
+            namespaced = f"{binding.metadata.namespace}/{binding.metadata.name}"
+            if not remaining:
+                rbac_api.delete_namespaced_role_binding(
+                    name=binding.metadata.name,
+                    namespace=binding.metadata.namespace,
+                )
+                removed.append(namespaced)
+                continue
+            binding.subjects = remaining
+            rbac_api.replace_namespaced_role_binding(
+                name=binding.metadata.name,
+                namespace=binding.metadata.namespace,
+                body=binding,
+            )
+            removed.append(namespaced)
+
+        return {
+            "success": True,
+            "updated": bool(removed),
+            "message": f"User {username} removed from {len(removed)} binding(s)",
+            "changes": {"bindings": removed},
+        }
+    except Exception as e:
+        return {
+            "success": False,
+            "updated": False,
+            "message": f"Failed to remove bindings for {username}: {str(e)[:150]}",
+            "changes": {},
+        }
+
+
 def clusterrolebinding_group_absent(name):
     """
     Ensure a Kubernetes ClusterRoleBinding does not exist.
