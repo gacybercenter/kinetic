@@ -125,8 +125,6 @@ keystone_available:
     - cloud: {{ cloud_name }}
     - timeout: {{ health_timeout }}
     - interval: {{ health_interval }}
-    - require:
-      - k8s_helm: install_keystone
 
 # Scope the Keycloak identity provider to the existing 'rsc' domain (owned
 # by LDAP) so federated logins resolve to the LDAP users already in that
